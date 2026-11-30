@@ -19,14 +19,17 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
 import numpy as np
 
-from water_level_core import AlgorithmResult, MCP1081Parser, SensorFrame, WaterLevelAlgorithm
+from water_level_core import CHANNEL_COUNT, AlgorithmResult, MCP1081Parser, SensorFrame, WaterLevelAlgorithm
 
 
 APP_DIR = Path(__file__).resolve().parent
 CALIBRATION_FILE = APP_DIR / "water_level_calibration.json"
 DEFAULT_DISPLAY_FRAMES = 480
 PLOT_HISTORY_FRAMES = 10000
-PART_CHANNELS = {"A": (0, 1, 2, 3), "B": (6, 7, 8, 9)}
+CHANNELS = tuple(range(CHANNEL_COUNT))
+INDEX_VOLUMES_ML = (2400, 2200, 2000, 1700, 1400, 1100, 700, 300, 200, 100, 0)
+MAX_CONFIGURABLE_INDEX = len(INDEX_VOLUMES_ML) - 1
+DEFAULT_MAX_INDEX = 5
 
 
 class SerialWorker(QtCore.QThread):
@@ -58,11 +61,12 @@ class SerialWorker(QtCore.QThread):
 class CycleChartsDialog(QtWidgets.QDialog):
     """Visual analysis of the currently loaded cycle CSV records."""
 
-    def __init__(self, records: list[dict], source_name: str, parent=None) -> None:
+    def __init__(self, records: list[dict], source_name: str, max_index: int, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"循环图表分析 — {source_name}")
         self.resize(1180, 760)
-        self.records = [dict(record) for record in records]
+        self.max_index = max_index
+        self.records = [record for record in records if 0 <= record["height_index"] <= max_index]
         layout = QtWidgets.QVBoxLayout(self)
         self.summary_label = QtWidgets.QLabel()
         self.summary_label.setWordWrap(True)
@@ -72,13 +76,12 @@ class CycleChartsDialog(QtWidgets.QDialog):
         layout.addWidget(self.tabs, 1)
         self._build_charts()
 
-    @staticmethod
-    def _plot(title: str, y_label: str) -> pg.PlotWidget:
+    def _plot(self, title: str, y_label: str) -> pg.PlotWidget:
         plot = pg.PlotWidget(title=title)
         plot.setLabel("bottom", "高度 ID")
         plot.setLabel("left", y_label)
         plot.showGrid(x=True, y=True, alpha=0.25)
-        plot.setXRange(0, 10, padding=0.03)
+        plot.setXRange(0, self.max_index, padding=0.03)
         plot.addLegend()
         return plot
 
@@ -89,7 +92,7 @@ class CycleChartsDialog(QtWidgets.QDialog):
         self.tabs.addTab(page, title)
 
     def _values_by_id(self, field: str) -> dict[int, list[float]]:
-        values = {index: [] for index in range(11)}
+        values = {index: [] for index in range(self.max_index + 1)}
         for record in self.records:
             value = record.get(field)
             if value is not None:
@@ -134,7 +137,7 @@ class CycleChartsDialog(QtWidgets.QDialog):
 
         down_values = self._values_by_id("down_percent")
         up_values = self._values_by_id("up_percent")
-        ids = list(range(11))
+        ids = list(range(self.max_index + 1))
         down_mean = [fmean(down_values[index]) if down_values[index] else math.nan for index in ids]
         up_mean = [fmean(up_values[index]) if up_values[index] else math.nan for index in ids]
         down_std = [pstdev(down_values[index]) if len(down_values[index]) > 1 else 0.0 for index in ids]
@@ -210,7 +213,7 @@ class CycleAnalysisWindow(QtWidgets.QDialog):
 
     def __init__(self, parent: QtWidgets.QWidget) -> None:
         super().__init__(parent)
-        self.setWindowTitle("A路升降循环分析")
+        self.setWindowTitle("升降循环分析")
         self.resize(780, 560)
         self.setAttribute(QtCore.Qt.WA_DeleteOnClose, False)
         self.current_level: Optional[float] = None
@@ -220,6 +223,7 @@ class CycleAnalysisWindow(QtWidgets.QDialog):
         self.records: list[dict] = []
         self.actions: list[tuple[str, int, str, int]] = []
         self.charts_window: Optional[CycleChartsDialog] = None
+        self.settings = QtCore.QSettings("MCP1081", "WaterLevelMonitor")
         self._build_ui()
         self._open_default_csv()
 
@@ -232,11 +236,15 @@ class CycleAnalysisWindow(QtWidgets.QDialog):
         self.direction_combo = QtWidgets.QComboBox()
         self.direction_combo.addItem("Down（最高往最低流）", "down")
         self.direction_combo.addItem("Up（最低往最高升）", "up")
+        self.max_index_spin = QtWidgets.QSpinBox()
+        self.max_index_spin.setRange(1, MAX_CONFIGURABLE_INDEX)
+        self.max_index_spin.setValue(self.settings.value("analysis/max_index", DEFAULT_MAX_INDEX, type=int))
+        self.max_index_spin.setKeyboardTracking(False)
         self.index_spin = QtWidgets.QSpinBox()
-        self.index_spin.setRange(0, 10)
+        self.index_spin.setRange(0, self.max_index_spin.value())
         self.index_spin.setReadOnly(True)
         self.index_spin.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons)
-        self.index_spin.setToolTip("由方向自动控制：Down 从 0 递增，Up 从 10 递减")
+        self.index_spin.setToolTip("Down 从 0 递增，Up 从最大 Index 递减")
         self.volume_label = QtWidgets.QLabel("-- mL")
         self.volume_label.setStyleSheet("font-size:18px;font-weight:bold;color:#067647")
         self.volume_difference_label = QtWidgets.QLabel("-- mL")
@@ -254,7 +262,7 @@ class CycleAnalysisWindow(QtWidgets.QDialog):
         controls.addWidget(self.direction_combo, 0, 3)
         controls.addWidget(QtWidgets.QLabel("高度 Index"), 1, 0)
         controls.addWidget(self.index_spin, 1, 1)
-        controls.addWidget(QtWidgets.QLabel("A路原始百分比"), 1, 2)
+        controls.addWidget(QtWidgets.QLabel("原始百分比"), 1, 2)
         controls.addWidget(self.level_label, 1, 3)
         controls.addWidget(QtWidgets.QLabel("对应容量"), 2, 0)
         controls.addWidget(self.volume_label, 2, 1)
@@ -265,6 +273,8 @@ class CycleAnalysisWindow(QtWidgets.QDialog):
         controls.addWidget(self.choose_csv_button, 3, 3)
         controls.addWidget(self.delete_last_button, 4, 0, 1, 2)
         controls.addWidget(self.charts_button, 4, 2, 1, 2)
+        controls.addWidget(QtWidgets.QLabel("最大 Index"), 5, 0)
+        controls.addWidget(self.max_index_spin, 5, 1)
         layout.addLayout(controls)
 
         self.path_label = QtWidgets.QLabel()
@@ -272,8 +282,8 @@ class CycleAnalysisWindow(QtWidgets.QDialog):
         self.path_label.setStyleSheet("color:#475467")
         layout.addWidget(self.path_label)
         note = QtWidgets.QLabel(
-            "操作：Down 自动从 index 0 递增到 10；Up 自动从 index 10 递减到 0。"
-            "等待 A 路水位稳定后点击保存，每次点击都会立即追加并刷新到 CSV。"
+            "Down 从 0 递增到最大 Index，Up 从最大 Index 递减到 0。"
+            "等待水位稳定后点击保存，每次点击都会立即追加并刷新到 CSV。"
         )
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -291,6 +301,8 @@ class CycleAnalysisWindow(QtWidgets.QDialog):
         self.next_cycle_button.clicked.connect(self.next_cycle)
         self.delete_last_button.clicked.connect(self.delete_last_record)
         self.charts_button.clicked.connect(self.show_charts)
+        self.max_index_spin.valueChanged.connect(self.update_max_index)
+        self.cycle_spin.valueChanged.connect(self.reset_index_for_direction)
         self.direction_combo.currentIndexChanged.connect(self.reset_index_for_direction)
         self.index_spin.valueChanged.connect(self.update_volume_display)
         self.reset_index_for_direction()
@@ -326,22 +338,23 @@ class CycleAnalysisWindow(QtWidgets.QDialog):
         self.open_csv(path)
 
     def show_charts(self) -> None:
-        if not self.records:
-            QtWidgets.QMessageBox.warning(self, "图表分析", "当前 CSV 没有可绘制的数据。")
+        max_index = self.max_index_spin.value()
+        if not any(0 <= record["height_index"] <= max_index for record in self.records):
+            QtWidgets.QMessageBox.warning(self, "图表分析", "当前 Index 范围没有可绘制的数据。")
             return
         source_name = self.csv_path.name if self.csv_path else "当前数据"
         if self.charts_window is not None:
             self.charts_window.close()
-        self.charts_window = CycleChartsDialog(self.records, source_name, self)
+        self.charts_window = CycleChartsDialog(self.records, source_name, max_index, self)
         self.charts_window.show()
 
-    def update_level(self, level: float) -> None:
-        self.current_level = float(level)
-        self.level_label.setText(f"{self.current_level:.2f} %")
+    def update_level(self, level: Optional[float]) -> None:
+        self.current_level = level
+        self.level_label.setText(f"{level:.2f} %" if level is not None else "-- %")
 
     def save_current_level(self) -> None:
         if self.current_level is None:
-            QtWidgets.QMessageBox.warning(self, "保存测试数据", "尚未收到有效的 A 路水位数据。")
+            QtWidgets.QMessageBox.warning(self, "保存测试数据", "尚未收到有效的水位数据。")
             return
         timestamp = datetime.now().isoformat(timespec="milliseconds")
         cycle = self.cycle_spin.value()
@@ -351,6 +364,9 @@ class CycleAnalysisWindow(QtWidgets.QDialog):
             (item for item in self.records if item["cycle"] == cycle and item["height_index"] == height_index),
             None,
         )
+        if record is not None and record[f"{direction}_percent"] is not None:
+            QtWidgets.QMessageBox.information(self, "保存测试数据", "该方向的高度记录已保存，请切换方向或循环。")
+            return
         if record is None:
             record = {
                 "cycle": cycle, "height_index": height_index,
@@ -361,51 +377,79 @@ class CycleAnalysisWindow(QtWidgets.QDialog):
             self.records.append(record)
         record[f"{direction}_percent"] = round(self.current_level, 4)
         record[f"{direction}_timestamp"] = timestamp
+        record[f"{direction}_volume_difference_ml"] = self.volume_difference_for_index(
+            height_index, direction, self.max_index_spin.value()
+        )
         self.actions.append((timestamp, cycle, direction, height_index))
         self.rewrite_csv()
         self.refresh_table()
-        self.advance_index()
+        self.reset_index_for_direction()
 
     def reset_index_for_direction(self) -> None:
-        self.index_spin.setValue(0 if self.direction_combo.currentData() == "down" else 10)
+        cycle = self.cycle_spin.value()
+        direction = self.direction_combo.currentData()
+        max_index = self.max_index_spin.value()
+        recorded_indexes = {
+            record["height_index"] for record in self.records
+            if record["cycle"] == cycle and record[f"{direction}_percent"] is not None
+        }
+        if direction == "down":
+            indexes, endpoint = range(max_index + 1), max_index
+        else:
+            indexes, endpoint = range(max_index, -1, -1), 0
+        self.index_spin.setValue(next((index for index in indexes if index not in recorded_indexes), endpoint))
         self.update_volume_display()
+
+    def update_max_index(self, max_index: int) -> None:
+        self.settings.setValue("analysis/max_index", max_index)
+        self.index_spin.setMaximum(max_index)
+        if self.actions and self.actions[-1][1] == self.cycle_spin.value():
+            self.restore_capture_position()
+        else:
+            self.reset_index_for_direction()
+        self.refresh_table()
+        if self.charts_window is not None:
+            self.charts_window.close()
+            self.charts_window = None
 
     @staticmethod
     def volume_for_index(height_index: int) -> int:
-        volumes = (2400, 2200, 2000, 1700, 1400, 1100, 700, 300, 200, 100, 0)
-        if not 0 <= height_index < len(volumes):
+        if not 0 <= height_index <= MAX_CONFIGURABLE_INDEX:
             raise ValueError(f"无效高度 Index：{height_index}")
-        return volumes[height_index]
+        return INDEX_VOLUMES_ML[height_index]
 
     @classmethod
-    def volume_difference_for_index(cls, height_index: int, direction: str) -> Optional[int]:
+    def volume_difference_for_index(cls, height_index: int, direction: str, max_index: int) -> Optional[int]:
         if direction == "down":
             if height_index == 0:
                 return None
             return cls.volume_for_index(height_index) - cls.volume_for_index(height_index - 1)
         if direction == "up":
-            if height_index == 10:
+            if height_index == max_index:
                 return None
             return cls.volume_for_index(height_index) - cls.volume_for_index(height_index + 1)
         raise ValueError(f"无效方向：{direction}")
 
+    def record_volume_difference(self, record: dict, direction: str) -> Optional[int]:
+        key = f"{direction}_volume_difference_ml"
+        if key in record:
+            return record[key]
+        index = record["height_index"]
+        max_index = self.max_index_spin.value()
+        if index > max_index:
+            max_index = MAX_CONFIGURABLE_INDEX
+        return self.volume_difference_for_index(index, direction, max_index)
+
     def update_volume_display(self) -> None:
         volume = self.volume_for_index(self.index_spin.value())
         difference = self.volume_difference_for_index(
-            self.index_spin.value(), self.direction_combo.currentData()
+            self.index_spin.value(), self.direction_combo.currentData(), self.max_index_spin.value()
         )
         self.volume_label.setText(f"{volume} mL")
         self.volume_difference_label.setText("-- mL" if difference is None else f"{difference:+d} mL")
 
-    def advance_index(self) -> None:
-        if self.direction_combo.currentData() == "down":
-            self.index_spin.setValue(min(10, self.index_spin.value() + 1))
-        else:
-            self.index_spin.setValue(max(0, self.index_spin.value() - 1))
-
     def next_cycle(self) -> None:
         self.cycle_spin.setValue(self.cycle_spin.value() + 1)
-        self.reset_index_for_direction()
 
     def delete_last_record(self) -> None:
         if not self.actions:
@@ -418,15 +462,16 @@ class CycleAnalysisWindow(QtWidgets.QDialog):
         )
         record[f"{direction}_percent"] = None
         record[f"{direction}_timestamp"] = ""
+        record.pop(f"{direction}_volume_difference_ml", None)
         if record["down_percent"] is None and record["up_percent"] is None:
             self.records.remove(record)
         self.rewrite_csv()
         self.refresh_table()
-        self.cycle_spin.setValue(cycle)
-        direction_index = self.direction_combo.findData(direction)
-        if direction_index >= 0:
-            self.direction_combo.setCurrentIndex(direction_index)
-        self.index_spin.setValue(height_index)
+        if height_index > self.max_index_spin.value():
+            self.restore_capture_position()
+        else:
+            self.cycle_spin.setValue(cycle)
+            self.set_direction_and_index(direction, height_index)
 
     def rewrite_csv(self) -> None:
         if self.csv_path is None:
@@ -444,10 +489,8 @@ class CycleAnalysisWindow(QtWidgets.QDialog):
                 writer.writerow([
                     record["cycle"], record["height_index"],
                     record["volume_ml"],
-                    "" if self.volume_difference_for_index(record["height_index"], "down") is None
-                    else self.volume_difference_for_index(record["height_index"], "down"),
-                    "" if self.volume_difference_for_index(record["height_index"], "up") is None
-                    else self.volume_difference_for_index(record["height_index"], "up"),
+                    self.record_volume_difference(record, "down"),
+                    self.record_volume_difference(record, "up"),
                     "" if down is None else down, "" if up is None else up, difference,
                     record["down_timestamp"], record["up_timestamp"],
                 ])
@@ -460,13 +503,13 @@ class CycleAnalysisWindow(QtWidgets.QDialog):
         down = record["down_percent"]
         up = record["up_percent"]
         difference = up - down if down is not None and up is not None else None
+        down_volume = self.record_volume_difference(record, "down")
+        up_volume = self.record_volume_difference(record, "up")
         display = [
             record["cycle"], record["height_index"],
             record["volume_ml"],
-            "" if self.volume_difference_for_index(record["height_index"], "down") is None
-            else self.volume_difference_for_index(record["height_index"], "down"),
-            "" if self.volume_difference_for_index(record["height_index"], "up") is None
-            else self.volume_difference_for_index(record["height_index"], "up"),
+            "" if down_volume is None else down_volume,
+            "" if up_volume is None else up_volume,
             "" if down is None else f"{down:.4f}",
             "" if up is None else f"{up:.4f}",
             "" if difference is None else f"{difference:+.4f}",
@@ -530,6 +573,10 @@ class CycleAnalysisWindow(QtWidgets.QDialog):
                         "up_percent": float(row[up_index]) if row[up_index] else None,
                         "down_timestamp": row[down_time_index], "up_timestamp": row[up_time_index],
                     }
+                    if header in (self.CSV_HEADER, self.PAIRED_HEADER_V3):
+                        for direction, column in (("down", 3), ("up", 4)):
+                            if record[f"{direction}_percent"] is not None:
+                                record[f"{direction}_volume_difference_ml"] = int(row[column]) if row[column] else None
                     self.records.append(record)
                     if row[down_time_index]:
                         self.actions.append((row[down_time_index], cycle, "down", height_index))
@@ -550,12 +597,13 @@ class CycleAnalysisWindow(QtWidgets.QDialog):
             self.set_direction_and_index("down", 0)
             return
         _, cycle, direction, height_index = self.actions[-1]
-        if direction == "down" and height_index < 10:
+        max_index = self.max_index_spin.value()
+        if direction == "down" and height_index < max_index:
             next_cycle, next_direction, next_index = cycle, "down", height_index + 1
         elif direction == "down":
-            next_cycle, next_direction, next_index = cycle, "up", 10
+            next_cycle, next_direction, next_index = cycle, "up", max_index
         elif height_index > 0:
-            next_cycle, next_direction, next_index = cycle, "up", height_index - 1
+            next_cycle, next_direction, next_index = cycle, "up", min(max_index, height_index - 1)
         else:
             next_cycle, next_direction, next_index = cycle + 1, "down", 0
         self.cycle_spin.setValue(next_cycle)
@@ -579,21 +627,20 @@ class CycleAnalysisWindow(QtWidgets.QDialog):
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("MCP1081 双路八通道连续水位分析")
+        self.setWindowTitle("MCP1081 三通道连续水位分析")
         self.resize(1500, 930)
         self.parser = MCP1081Parser()
-        self.algorithms = {"A": WaterLevelAlgorithm(), "B": WaterLevelAlgorithm()}
-        self.algorithm = self.algorithms["A"]  # Backward-compatible alias for A.
+        self.algorithm = WaterLevelAlgorithm()
         self.worker: Optional[SerialWorker] = None
         self.frames: deque[SensorFrame] = deque(maxlen=500)
         self.plot_time: deque[float] = deque(maxlen=PLOT_HISTORY_FRAMES)
-        self.plot_levels = {part: deque(maxlen=PLOT_HISTORY_FRAMES) for part in PART_CHANNELS}
-        self.plot_caps = {channel: deque(maxlen=PLOT_HISTORY_FRAMES) for channel in (0, 1, 2, 3, 6, 7, 8, 9)}
+        self.plot_levels: deque[float] = deque(maxlen=PLOT_HISTORY_FRAMES)
+        self.plot_caps = {channel: deque(maxlen=PLOT_HISTORY_FRAMES) for channel in CHANNELS}
         self.start_monotonic = time.monotonic()
         self.csv_file = None
         self.csv_writer = None
         self.frame_count = 0
-        self.latest_results: dict[str, AlgorithmResult] = {}
+        self.latest_result: Optional[AlgorithmResult] = None
         self.cycle_analysis_window: Optional[CycleAnalysisWindow] = None
         self._build_ui()
         self._load_calibration()
@@ -612,7 +659,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.refresh_button = QtWidgets.QPushButton("刷新串口")
         self.connect_button = QtWidgets.QPushButton("连接")
         self.status_label = QtWidgets.QLabel("未连接")
-        self.cycle_analysis_button = QtWidgets.QPushButton("A路升降循环分析")
+        self.cycle_analysis_button = QtWidgets.QPushButton("升降循环分析")
         self.status_label.setStyleSheet("color:#b42318;font-weight:bold")
         for label, widget in (("端口", self.port_combo), ("波特率", self.baud_combo)):
             connection_layout.addWidget(QtWidgets.QLabel(label))
@@ -636,20 +683,16 @@ class MainWindow(QtWidgets.QMainWindow):
 
         level_box = QtWidgets.QGroupBox("计算结果")
         level_layout = QtWidgets.QHBoxLayout(level_box)
-        self.level_displays = {}
-        for part, color in (("A", "#1565c0"), ("B", "#d97706")):
-            lcd = QtWidgets.QLCDNumber()
-            lcd.setDigitCount(6)
-            lcd.display(0.0)
-            lcd.setMinimumHeight(80)
-            bar = QtWidgets.QProgressBar()
-            bar.setRange(0, 1000)
-            bar.setFormat(f"{part}路 %p%")
-            level_layout.addWidget(QtWidgets.QLabel(f"{part}路水位 %"))
-            level_layout.addWidget(lcd, 1)
-            level_layout.addWidget(bar, 2)
-            self.level_displays[part] = (lcd, bar)
-        self.level_lcd, self.level_bar = self.level_displays["A"]
+        self.level_lcd = QtWidgets.QLCDNumber()
+        self.level_lcd.setDigitCount(6)
+        self.level_lcd.display("--")
+        self.level_lcd.setMinimumHeight(80)
+        self.level_bar = QtWidgets.QProgressBar()
+        self.level_bar.setRange(0, 1000)
+        self.level_bar.setValue(0)
+        level_layout.addWidget(QtWidgets.QLabel("水位 %"))
+        level_layout.addWidget(self.level_lcd, 1)
+        level_layout.addWidget(self.level_bar, 2)
         self.temp_label = QtWidgets.QLabel("温度: -- °C")
         self.frame_label = QtWidgets.QLabel("有效帧: 0")
         level_layout.addWidget(self.temp_label)
@@ -662,32 +705,23 @@ class MainWindow(QtWidgets.QMainWindow):
         self.level_plot.setYRange(0, 100)
         self.level_plot.showGrid(x=True, y=True, alpha=0.25)
         self.level_plot.addLegend()
-        self.level_curves = {
-            "A": self.level_plot.plot(pen=pg.mkPen("#1565c0", width=2), name="A路 CH0-CH3"),
-            "B": self.level_plot.plot(pen=pg.mkPen("#d97706", width=2), name="B路 CH6-CH9"),
-        }
-        self.level_curve = self.level_curves["A"]
+        self.level_curve = self.level_plot.plot(pen=pg.mkPen("#1565c0", width=2), name="CH0–CH2")
         left_layout.addWidget(self.level_plot, 2)
 
-        self.cap_plot = pg.PlotWidget(title="A路 CH0-CH3 原始电容")
+        self.cap_plot = pg.PlotWidget(title="CH0–CH2 原始电容")
         self.cap_plot.setLabel("left", "电容", units="pF")
         self.cap_plot.setLabel("bottom", "运行时间", units="s")
         self.cap_plot.showGrid(x=True, y=True, alpha=0.25)
         self.cap_plot.addLegend()
-        colors = ["#e76f51", "#2a9d8f", "#457b9d", "#8e6bbd", "#f4a261", "#00a6a6", "#264653", "#6a4c93"]
-        channels = (0, 1, 2, 3, 6, 7, 8, 9)
+        colors = ["#e76f51", "#2a9d8f", "#457b9d"]
         self.cap_curves = {
             channel: self.cap_plot.plot(pen=pg.mkPen(colors[i], width=1.5), name=f"CH{channel}")
-            for i, channel in enumerate(channels)
+            for i, channel in enumerate(CHANNELS)
         }
         cap_controls = QtWidgets.QHBoxLayout()
         self.cap_view_button = QtWidgets.QPushButton("切换到 CH0 基准偏移图")
         self.cap_view_button.setCheckable(True)
         self.cap_view_hint = QtWidgets.QLabel("当前：原始电容（算法始终使用原始值）")
-        self.cap_part_combo = QtWidgets.QComboBox()
-        self.cap_part_combo.addItem("A路（CH0-CH3）", "A")
-        self.cap_part_combo.addItem("B路（CH6-CH9）", "B")
-        self.cap_part_combo.addItem("两路同时", "AB")
         self.display_frames_spin = QtWidgets.QSpinBox()
         self.display_frames_spin.setRange(10, PLOT_HISTORY_FRAMES)
         self.display_frames_spin.setSingleStep(10)
@@ -695,8 +729,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.display_frames_spin.setSuffix(" 帧")
         self.display_frames_spin.setToolTip("两张实时图显示的最近数据帧数量；内部最多保留 10000 帧")
         cap_controls.addWidget(self.cap_view_button)
-        cap_controls.addWidget(QtWidgets.QLabel("电容图"))
-        cap_controls.addWidget(self.cap_part_combo)
         cap_controls.addWidget(self.cap_view_hint)
         cap_controls.addStretch()
         cap_controls.addWidget(QtWidgets.QLabel("显示最近"))
@@ -704,17 +736,15 @@ class MainWindow(QtWidgets.QMainWindow):
         left_layout.addWidget(self.cap_plot, 2)
         left_layout.addLayout(cap_controls)
 
-        steps = QtWidgets.QGroupBox("算法流水线（每个有效帧均按 ①→⑦ 执行）")
+        steps = QtWidgets.QGroupBox("算法流水线")
         steps_layout = QtWidgets.QVBoxLayout(steps)
         self.step_labels = []
         descriptions = [
-            "① 同步采集：A路 CH0-CH3，B路 CH6-CH9（CH4/CH5 不参与）",
-            "② 空杯差值：ΔCi = direction_i × (Ci − Ci,0)",
-            "③ 中值滤波：各通道最近 N 帧 ΔCi 的中位数",
-            "④ 滑动平均：各通道最近 M 个中值的平均值",
-            "⑤ 四通道求和：ΔCsum = Σ filtered_ΔCi",
-            "⑥ 满量程：ΔC100 = Σ |Ci,100 − Ci,0|",
-            "⑦ 归一限幅：Level = clamp(ΔCsum / ΔC100 × 100%, 0, 100)",
+            "① 同步采集：CH0–CH2",
+            "② 空杯差值：ΔCi = Ci − Ci,0",
+            "③ 求和归一化：ΣΔCi / Σ(Ci,100 − Ci,0) × 100%",
+            "④ 水位滤波：中值滤波 → 滑动平均",
+            "⑤ 显示限幅：0～100%",
         ]
         for description in descriptions:
             label = QtWidgets.QLabel(description)
@@ -736,12 +766,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cal_count_spin = QtWidgets.QSpinBox()
         self.cal_count_spin.setRange(1, 200)
         self.cal_count_spin.setValue(30)
-        self.cal_part_combo = QtWidgets.QComboBox()
-        self.cal_part_combo.addItem("A路（CH0-CH3）", "A")
-        self.cal_part_combo.addItem("B路（CH6-CH9）", "B")
-        self.detail_part_combo = QtWidgets.QComboBox()
-        self.detail_part_combo.addItem("显示 A 路算法详情", "A")
-        self.detail_part_combo.addItem("显示 B 路算法详情", "B")
         self.empty_button = QtWidgets.QPushButton("采集空杯标定")
         self.full_button = QtWidgets.QPushButton("采集满杯标定")
         self.clear_cal_button = QtWidgets.QPushButton("清除标定")
@@ -754,24 +778,21 @@ class MainWindow(QtWidgets.QMainWindow):
         filter_layout.addWidget(self.average_spin, 0, 3)
         filter_layout.addWidget(QtWidgets.QLabel("标定帧数"), 1, 0)
         filter_layout.addWidget(self.cal_count_spin, 1, 1)
-        filter_layout.addWidget(self.cal_part_combo, 2, 0, 1, 2)
         filter_layout.addWidget(self.empty_button, 1, 2)
         filter_layout.addWidget(self.full_button, 1, 3)
         filter_layout.addWidget(self.clear_cal_button, 1, 4)
-        filter_layout.addWidget(self.save_cal_button, 2, 2)
-        filter_layout.addWidget(self.load_cal_button, 2, 3)
-        filter_layout.addWidget(self.detail_part_combo, 2, 4)
+        filter_layout.addWidget(self.save_cal_button, 2, 0, 1, 2)
+        filter_layout.addWidget(self.load_cal_button, 2, 2, 1, 2)
         filter_layout.addWidget(self.cal_status, 3, 0, 1, 5)
         right_layout.addWidget(filter_box)
 
-        self.data_table = QtWidgets.QTableWidget(8, 9)
+        self.data_table = QtWidgets.QTableWidget(CHANNEL_COUNT, 6)
         self.data_table.setHorizontalHeaderLabels([
-            "通道", "原始 C/pF", "空杯 C0", "方向", "原始 ΔC", "中值 ΔC",
-            "平均 ΔC", "满量程 ΔC", "水位贡献/%",
+            "通道", "实时 C/pF", "空杯 C₀/pF", "满杯 C₁₀₀/pF", "实时 ΔC/pF", "满杯 ΔC/pF",
         ])
         self.data_table.verticalHeader().setVisible(False)
         self.data_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
-        for row, channel in enumerate((0, 1, 2, 3, 6, 7, 8, 9)):
+        for row, channel in enumerate(CHANNELS):
             self.data_table.setItem(row, 0, QtWidgets.QTableWidgetItem(f"CH{channel}"))
         right_layout.addWidget(self.data_table)
 
@@ -801,8 +822,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.clear_log_button.clicked.connect(self.serial_log.clear)
         self.csv_button.clicked.connect(self.toggle_csv)
         self.cap_view_button.toggled.connect(self.toggle_cap_view)
-        self.cap_part_combo.currentIndexChanged.connect(lambda: self.toggle_cap_view(self.cap_view_button.isChecked()))
-        self.detail_part_combo.currentIndexChanged.connect(self.refresh_latest_detail)
         self.display_frames_spin.valueChanged.connect(self.update_display_frames)
         self.median_spin.valueChanged.connect(self.update_filter_windows)
         self.average_spin.valueChanged.connect(self.update_filter_windows)
@@ -854,103 +873,85 @@ class MainWindow(QtWidgets.QMainWindow):
     def process_frame(self, frame: SensorFrame) -> None:
         self.frames.append(frame)
         self.frame_count += 1
-        results = {
-            part: self.algorithms[part].process(tuple(frame.cap_pf[i] for i in channels), frame.timestamp)
-            for part, channels in PART_CHANNELS.items()
-        }
-        self.latest_results = results
+        result = self.algorithm.process(frame.cap_pf, frame.timestamp)
+        self.latest_result = result
         if self.cycle_analysis_window is not None:
             # Cycle analysis must preserve the unbounded algorithm result for
             # calibration/error analysis; do not store the 0..100 UI clamp.
-            self.cycle_analysis_window.update_level(results["A"].raw_level_percent)
-        self.update_result(frame, results)
-        self.write_csv(frame, results)
+            self.cycle_analysis_window.update_level(result.raw_level_percent)
+        self.update_result(frame, result)
+        self.write_csv(frame, result)
 
-    def update_result(self, frame: SensorFrame, results: dict[str, AlgorithmResult]) -> None:
-        for part, result in results.items():
-            lcd, bar = self.level_displays[part]
-            lcd.display(f"{result.level_percent:.2f}")
-            bar.setValue(round(result.level_percent * 10))
+    def update_result(self, frame: SensorFrame, result: AlgorithmResult) -> None:
+        level = result.level_percent
+        self.level_lcd.display(f"{level:.2f}" if level is not None else "--")
+        self.level_bar.setValue(round(level * 10) if level is not None else 0)
         self.temp_label.setText(
             f"温度: {frame.temperature_c:.1f} °C" if frame.temperature_c is not None else "温度: -- °C"
         )
         self.frame_label.setText(f"有效帧: {self.frame_count}")
-        for part_index, part in enumerate(("A", "B")):
-            result = results[part]
-            channels = PART_CHANNELS[part]
-            for local_index, channel in enumerate(channels):
-                row = part_index * 4 + local_index
-                values = [
-                    f"{result.raw_cap[local_index]:.4f}", f"{result.empty_baseline[local_index]:.4f}",
-                    "+" if result.direction[local_index] > 0 else "−", f"{result.raw_delta[local_index]:.4f}",
-                    f"{result.median_delta[local_index]:.4f}", f"{result.average_delta[local_index]:.4f}",
-                    f"{result.full_span[local_index]:.4f}", f"{result.contributions[local_index]:.2f}",
-                ]
-                for column, value in enumerate(values, start=1):
-                    self.data_table.setItem(row, column, QtWidgets.QTableWidgetItem(value))
-        self.refresh_latest_detail()
+        channel_values = (result.raw_cap, result.empty_baseline, result.full_calibration,
+                          result.raw_delta, result.full_span)
+        for i in CHANNELS:
+            for column, values in enumerate(channel_values, start=1):
+                value = f"{values[i]:.4f}" if values is not None else "--"
+                self.data_table.setItem(i, column, QtWidgets.QTableWidgetItem(value))
+        self.refresh_latest_detail(result)
 
         elapsed = time.monotonic() - self.start_monotonic
         self.plot_time.append(elapsed)
-        for part, result in results.items():
-            self.plot_levels[part].append(result.level_percent)
+        self.plot_levels.append(level if level is not None else math.nan)
         for channel in self.plot_caps:
             self.plot_caps[channel].append(frame.cap_pf[channel])
         self.redraw_plots()
 
-    def refresh_latest_detail(self) -> None:
-        part = self.detail_part_combo.currentData() or "A"
-        if part not in self.latest_results:
+    def refresh_latest_detail(self, result: AlgorithmResult) -> None:
+        caps = ", ".join(f"C{i}={value:.3f}" for i, value in enumerate(result.raw_cap))
+        deltas = (", ".join(f"ΔC{i}={value:+.4f}" for i, value in enumerate(result.raw_delta)) + " pF"
+                  if result.raw_delta is not None else "等待空杯标定")
+        algorithm = self.algorithm
+        self.step_labels[0].setText(f"① 同步采集：{caps} pF")
+        self.step_labels[1].setText(f"② 空杯差值：{deltas}")
+        if result.normalized_level_percent is None:
+            self.step_labels[2].setText("③ 求和归一化：等待空杯和满杯标定")
+            self.step_labels[3].setText("④ 水位滤波：--")
+            self.step_labels[4].setText("⑤ 显示限幅：--")
             return
-        result = self.latest_results[part]
-        channels = PART_CHANNELS[part]
-        caps = ", ".join(f"C{channels[i]}={value:.3f}" for i, value in enumerate(result.raw_cap))
-        deltas = ", ".join(f"ΔC{channels[i]}={value:.4f}" for i, value in enumerate(result.raw_delta))
-        medians = ", ".join(f"{value:.4f}" for value in result.median_delta)
-        averages = ", ".join(f"{value:.4f}" for value in result.average_delta)
-        algorithm = self.algorithms[part]
-        self.step_labels[0].setText(f"① {part}路同步采集：{caps} pF")
-        self.step_labels[1].setText(f"② 空杯差值：{deltas} pF")
-        self.step_labels[2].setText(f"③ 中值滤波（N={algorithm.median_window}）：[{medians}] pF")
-        self.step_labels[3].setText(f"④ 滑动平均（M={algorithm.average_window}）：[{averages}] pF")
-        self.step_labels[4].setText(f"⑤ 四通道求和：ΔCsum = {result.delta_sum:.5f} pF")
-        self.step_labels[5].setText(f"⑥ 满量程：ΔC100 = {result.full_sum:.5f} pF")
-        self.step_labels[6].setText(
-            f"⑦ {part}路归一限幅：原始 {result.raw_level_percent:.2f}% → 输出 {result.level_percent:.2f}%"
+        self.step_labels[2].setText(
+            f"③ 求和归一化：{result.delta_sum:+.5f} / {result.full_sum:+.5f} × 100%"
+            f" = {result.normalized_level_percent:.2f}%"
+        )
+        self.step_labels[3].setText(
+            f"④ 中值（N={algorithm.median_window}）：{result.median_level_percent:.2f}% → "
+            f"滑动平均（M={algorithm.average_window}）：{result.raw_level_percent:.2f}%"
+        )
+        self.step_labels[4].setText(
+            f"⑤ 显示限幅：{result.raw_level_percent:.2f}% → {result.level_percent:.2f}%"
         )
 
-    def cap_plot_offsets(self, part: str) -> dict[int, float]:
-        channels = PART_CHANNELS[part]
-        algorithm = self.algorithms[part]
+    def cap_plot_offsets(self) -> dict[int, float]:
+        algorithm = self.algorithm
         if algorithm.empty_baseline is not None:
             baseline = algorithm.empty_baseline
-        elif all(self.plot_caps[channel] for channel in channels):
-            baseline = tuple(self.plot_caps[channel][0] for channel in channels)
+        elif self.plot_time:
+            baseline = tuple(self.plot_caps[channel][0] for channel in CHANNELS)
         else:
-            return {channel: 0.0 for channel in channels}
-        return {channel: baseline[0] - baseline[i] for i, channel in enumerate(channels)}
+            return dict.fromkeys(CHANNELS, 0.0)
+        return {i: baseline[0] - baseline[i] for i in CHANNELS}
 
     def redraw_cap_plot(self) -> None:
         count = self.display_frames_spin.value()
         x = list(self.plot_time)[-count:]
         aligned = self.cap_view_button.isChecked()
-        selection = self.cap_part_combo.currentData() or "A"
-        visible_parts = ("A", "B") if selection == "AB" else (selection,)
-        visible_channels = {channel for part in visible_parts for channel in PART_CHANNELS[part]}
-        offsets = {channel: 0.0 for channel in self.cap_curves}
-        if aligned:
-            for part in visible_parts:
-                offsets.update(self.cap_plot_offsets(part))
+        offsets = self.cap_plot_offsets() if aligned else dict.fromkeys(CHANNELS, 0.0)
         for channel, curve in self.cap_curves.items():
-            curve.setVisible(channel in visible_channels)
             values = [value + offsets[channel] for value in list(self.plot_caps[channel])[-count:]]
             curve.setData(x, values)
 
     def redraw_plots(self) -> None:
         count = self.display_frames_spin.value()
         x = list(self.plot_time)[-count:]
-        for part, curve in self.level_curves.items():
-            curve.setData(x, list(self.plot_levels[part])[-count:])
+        self.level_curve.setData(x, list(self.plot_levels)[-count:])
         self.redraw_cap_plot()
 
     def update_display_frames(self, count: int) -> None:
@@ -958,88 +959,81 @@ class MainWindow(QtWidgets.QMainWindow):
         self.redraw_plots()
 
     def toggle_cap_view(self, aligned: bool) -> None:
-        selection = self.cap_part_combo.currentData() or "A"
-        selected_parts = ("A", "B") if selection == "AB" else (selection,)
         if aligned:
-            offsets = {channel: value for part in selected_parts for channel, value in self.cap_plot_offsets(part).items()}
-            offset_text = ", ".join(f"CH{i} {value:+.4f}" for i, value in offsets.items())
-            self.cap_plot.setTitle(f"{selection}路电容（各路偏移到首通道初始基准）")
+            offset_text = ", ".join(f"CH{i} {value:+.4f}" for i, value in self.cap_plot_offsets().items())
+            self.cap_plot.setTitle("CH0–CH2 电容（对齐到 CH0 初始值）")
             self.cap_view_button.setText("切换到原始图")
             self.cap_view_hint.setText(f"当前：偏移图；offset/pF：{offset_text}")
         else:
-            self.cap_plot.setTitle(f"{selection}路原始电容")
-            self.cap_view_button.setText("切换到各路基准偏移图")
+            self.cap_plot.setTitle("CH0–CH2 原始电容")
+            self.cap_view_button.setText("切换到 CH0 基准偏移图")
             self.cap_view_hint.setText("当前：原始电容（算法始终使用原始值）")
         self.redraw_cap_plot()
 
     def capture_calibration(self, full: bool) -> None:
-        part = self.cal_part_combo.currentData() or "A"
-        channels = PART_CHANNELS[part]
-        algorithm = self.algorithms[part]
+        algorithm = self.algorithm
         count = self.cal_count_spin.value()
         if len(self.frames) < count:
             QtWidgets.QMessageBox.warning(self, "标定", f"需要至少 {count} 个有效帧，当前只有 {len(self.frames)} 个。")
             return
         frames = list(self.frames)[-count:]
-        caps = tuple(fmean(frame.cap_pf[channel] for frame in frames) for channel in channels)
+        caps = algorithm.average_frames(frames)
         if full:
             if algorithm.empty_baseline is None:
-                QtWidgets.QMessageBox.warning(self, "标定", f"请先采集 {part} 路空杯标定。")
+                QtWidgets.QMessageBox.warning(self, "标定", "请先采集空杯标定。")
                 return
-            algorithm.set_full(caps)
+            try:
+                algorithm.set_full(caps)
+            except ValueError as exc:
+                QtWidgets.QMessageBox.warning(self, "标定", str(exc))
+                return
         else:
             algorithm.set_empty(caps)
-            algorithm.full_calibration = None
         self._save_calibration()
         self.update_calibration_status()
         if self.cap_view_button.isChecked():
             self.toggle_cap_view(True)
 
     def clear_calibration(self) -> None:
-        part = self.cal_part_combo.currentData() or "A"
-        self.algorithms[part].clear_calibration()
-        if any(algorithm.empty_baseline is not None for algorithm in self.algorithms.values()):
-            self._save_calibration()
-        elif CALIBRATION_FILE.exists():
+        self.algorithm.clear_calibration()
+        if CALIBRATION_FILE.exists():
             CALIBRATION_FILE.unlink()
         self.update_calibration_status()
         if self.cap_view_button.isChecked():
             self.toggle_cap_view(True)
 
     def update_filter_windows(self) -> None:
-        for algorithm in self.algorithms.values():
-            algorithm.configure_windows(self.median_spin.value(), self.average_spin.value())
+        self.algorithm.configure_windows(self.median_spin.value(), self.average_spin.value())
 
     def update_calibration_status(self) -> None:
-        summaries = []
-        all_calibrated = True
-        for part, algorithm in self.algorithms.items():
-            if algorithm.calibrated:
-                spans = [abs(algorithm.full_calibration[i] - algorithm.empty_baseline[i]) for i in range(4)]
-                summaries.append(f"{part}路完成 ΔC=[" + ",".join(f"{v:.3f}" for v in spans) + "]")
-            elif algorithm.empty_baseline is not None:
-                all_calibrated = False
-                summaries.append(f"{part}路仅空杯")
-            else:
-                all_calibrated = False
-                summaries.append(f"{part}路未标定")
-        self.cal_status.setText(" | ".join(summaries))
-        if all_calibrated:
+        self.latest_result = None
+        if self.cycle_analysis_window is not None:
+            self.cycle_analysis_window.update_level(None)
+        algorithm = self.algorithm
+        self.level_lcd.display("--")
+        self.level_bar.setValue(0)
+        for i in CHANNELS:
+            for column, values in ((2, algorithm.empty_baseline), (3, algorithm.full_calibration)):
+                value = f"{values[i]:.4f}" if values is not None else "--"
+                self.data_table.setItem(i, column, QtWidgets.QTableWidgetItem(value))
+        if algorithm.empty_baseline is not None and algorithm.full_calibration is not None:
+            spans = [a - b for a, b in zip(algorithm.full_calibration, algorithm.empty_baseline)]
+            self.cal_status.setText(f"标定完成，满杯 ΣΔC = {sum(spans):+.4f} pF")
             self.cal_status.setStyleSheet("color:#067647;font-weight:bold")
-        elif any(algorithm.empty_baseline is not None for algorithm in self.algorithms.values()):
+        elif algorithm.empty_baseline is not None:
+            self.cal_status.setText("已完成空杯标定，请采集满杯")
             self.cal_status.setStyleSheet("color:#b54708;font-weight:bold")
         else:
+            self.cal_status.setText("尚未完成空杯和满杯标定")
             self.cal_status.setStyleSheet("color:#b42318;font-weight:bold")
 
     def calibration_data(self) -> dict:
         return {
             "format": "mcp1081-water-level-calibration",
-            "version": 2,
-            "parts": {
-                part: {"channels": PART_CHANNELS[part], "empty_pf": algorithm.empty_baseline,
-                       "full_pf": algorithm.full_calibration}
-                for part, algorithm in self.algorithms.items()
-            },
+            "version": 3,
+            "channels": CHANNELS,
+            "empty_pf": self.algorithm.empty_baseline,
+            "full_pf": self.algorithm.full_calibration,
             "median_window": self.median_spin.value(),
             "average_window": self.average_spin.value(),
             "calibration_frames": self.cal_count_spin.value(),
@@ -1050,55 +1044,53 @@ class MainWindow(QtWidgets.QMainWindow):
         path.write_text(json.dumps(self.calibration_data(), indent=2, ensure_ascii=False), encoding="utf-8")
 
     @staticmethod
-    def _validated_calibration_values(data: dict, key: str) -> tuple[float, float, float, float]:
+    def _validated_calibration_values(data: dict, key: str, source_channels: tuple[int, ...]) -> tuple[float, ...]:
         values = data.get(key)
-        if not isinstance(values, (list, tuple)) or len(values) != 4:
-            raise ValueError(f"{key} 必须包含 4 个通道值")
-        result = tuple(float(value) for value in values)
+        if not isinstance(values, (list, tuple)) or len(values) != len(source_channels):
+            raise ValueError(f"{key} 必须包含 {len(source_channels)} 个通道值")
+        result = tuple(float(values[source_channels.index(channel)]) for channel in CHANNELS)
         if not all(math.isfinite(value) for value in result):
             raise ValueError(f"{key} 包含无效数值")
-        return result  # type: ignore[return-value]
+        return result
 
     def apply_calibration_data(self, data: dict) -> None:
         if not isinstance(data, dict):
             raise ValueError("标定文件内容必须是 JSON 对象")
-        parts = data.get("parts")
-        if not isinstance(parts, dict):
-            # Version 1 files contained only CH0-CH3; load them as A route.
-            parts = {"A": data}
-        applied = 0
-        for part in ("A", "B"):
-            part_data = parts.get(part)
-            if part_data is None:
-                continue
-            if not isinstance(part_data, dict):
-                raise ValueError(f"{part}路标定内容无效")
-            if part_data.get("empty_pf") is None:
-                continue
-            empty = self._validated_calibration_values(part_data, "empty_pf")
-            self.algorithms[part].set_empty(empty)
-            if part_data.get("full_pf") is not None:
-                full = self._validated_calibration_values(part_data, "full_pf")
-                if sum(abs(full[i] - empty[i]) for i in range(4)) <= 1e-12:
-                    raise ValueError(f"{part}路空杯和满杯标定值完全相同")
-                self.algorithms[part].set_full(full)
-            applied += 1
-        if not applied:
-            raise ValueError("文件中没有可用的 A/B 路标定")
-        if "median_window" in data:
-            self.median_spin.setValue(int(data["median_window"]))
-        if "average_window" in data:
-            self.average_spin.setValue(int(data["average_window"]))
-        if "calibration_frames" in data:
-            self.cal_count_spin.setValue(int(data["calibration_frames"]))
+        # Legacy v1 stores CH0–CH3 at the root, while v2 nests them under parts.A.
+        version = data.get("version", 2 if "parts" in data else 1)
+        source = data
+        if version == 2:
+            parts = data.get("parts")
+            source = parts.get("A") if isinstance(parts, dict) else None
+        if version not in (1, 2, 3) or not isinstance(source, dict) or source.get("empty_pf") is None:
+            raise ValueError("文件中没有可用的 CH0–CH2 标定")
+        expected_channels = CHANNELS if version == 3 else (*CHANNELS, 3)
+        source_channels = source.get("channels", expected_channels)
+        if not isinstance(source_channels, (list, tuple)) or tuple(source_channels) != expected_channels:
+            raise ValueError("标定文件的通道与当前配置不匹配")
+        empty = self._validated_calibration_values(source, "empty_pf", expected_channels)
+        full = None
+        if source.get("full_pf") is not None:
+            full = self._validated_calibration_values(source, "full_pf", expected_channels)
+            self.algorithm.validate_full_range(empty, full)
+        median_window = int(data.get("median_window", self.median_spin.value()))
+        average_window = int(data.get("average_window", self.average_spin.value()))
+        calibration_frames = int(data.get("calibration_frames", self.cal_count_spin.value()))
+        self.algorithm.clear_calibration()
+        self.algorithm.set_empty(empty)
+        if full is not None:
+            self.algorithm.set_full(full)
+        self.median_spin.setValue(median_window)
+        self.average_spin.setValue(average_window)
+        self.cal_count_spin.setValue(calibration_frames)
         self.update_filter_windows()
         self.update_calibration_status()
         if self.cap_view_button.isChecked():
             self.toggle_cap_view(True)
 
     def save_calibration_as(self) -> None:
-        if not all(algorithm.calibrated for algorithm in self.algorithms.values()):
-            QtWidgets.QMessageBox.warning(self, "保存标定", "请先完成 A、B 两路的空杯和满杯标定。")
+        if not self.algorithm.calibrated:
+            QtWidgets.QMessageBox.warning(self, "保存标定", "请先完成空杯和满杯标定。")
             return
         default = APP_DIR / f"water_level_calibration_{datetime.now():%Y%m%d_%H%M%S}.json"
         filename, _ = QtWidgets.QFileDialog.getSaveFileName(
@@ -1155,23 +1147,22 @@ class MainWindow(QtWidgets.QMainWindow):
         self.csv_file = open(path, "w", newline="", encoding="utf-8-sig")
         self.csv_writer = csv.writer(self.csv_file)
         header = ["timestamp", "temperature_c", "data_ref"]
-        for part in ("A", "B"):
-            for prefix in ("raw_cap_pf", "empty_pf", "raw_delta_pf", "median_delta_pf", "average_delta_pf", "full_span_pf"):
-                header.extend(f"{part}_{prefix}_ch{channel}" for channel in PART_CHANNELS[part])
-            header.extend([f"{part}_delta_sum_pf", f"{part}_full_sum_pf", f"{part}_raw_level_percent", f"{part}_level_percent"])
+        for prefix in ("raw_cap_pf", "empty_pf", "full_pf", "raw_delta_pf", "full_span_pf"):
+            header.extend(f"{prefix}_ch{channel}" for channel in CHANNELS)
+        header.extend(["delta_sum_pf", "full_sum_pf", "normalized_level_percent", "median_level_percent",
+                       "raw_level_percent", "level_percent"])
         self.csv_writer.writerow(header)
         self.csv_button.setText("停止 CSV 记录")
 
-    def write_csv(self, frame: SensorFrame, results: dict[str, AlgorithmResult]) -> None:
+    def write_csv(self, frame: SensorFrame, result: AlgorithmResult) -> None:
         if not self.csv_writer:
             return
         row = [frame.timestamp.isoformat(timespec="milliseconds"), frame.temperature_c, frame.data_ref]
-        for part in ("A", "B"):
-            result = results[part]
-            for values in (result.raw_cap, result.empty_baseline, result.raw_delta, result.median_delta,
-                           result.average_delta, result.full_span):
-                row.extend(values)
-            row.extend([result.delta_sum, result.full_sum, result.raw_level_percent, result.level_percent])
+        for values in (result.raw_cap, result.empty_baseline, result.full_calibration,
+                       result.raw_delta, result.full_span):
+            row.extend(values if values is not None else (None,) * CHANNEL_COUNT)
+        row.extend([result.delta_sum, result.full_sum, result.normalized_level_percent,
+                    result.median_level_percent, result.raw_level_percent, result.level_percent])
         self.csv_writer.writerow(row)
         self.csv_file.flush()
 
@@ -1187,8 +1178,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def show_cycle_analysis(self) -> None:
         if self.cycle_analysis_window is None:
             self.cycle_analysis_window = CycleAnalysisWindow(self)
-        if "A" in self.latest_results:
-            self.cycle_analysis_window.update_level(self.latest_results["A"].raw_level_percent)
+        if self.latest_result is not None:
+            self.cycle_analysis_window.update_level(self.latest_result.raw_level_percent)
         self.cycle_analysis_window.show()
         self.cycle_analysis_window.raise_()
         self.cycle_analysis_window.activateWindow()
