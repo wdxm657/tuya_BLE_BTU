@@ -12,6 +12,7 @@
 #include "faqiuji_ext_flash.h"
 #include "audio.h"
 #include "adc.h"
+#include "battery_check.h"
 #include "dfifo.h"
 
 #define AUDIO_MAGIC 0x55415146UL
@@ -39,6 +40,13 @@
 #define AUDIO_PWM_FREQUENCY 31250UL
 #define AUDIO_PWM_CLOCK (CLOCK_SYS_CLOCK_HZ / 12UL)
 #define AUDIO_RECORD_SAMPLE_PERIOD_US 125
+#define AUDIO_RECORD_MAX_MS 10000UL
+#define AUDIO_RECORD_ERASE_SIZE \
+    (((AUDIO_HEADER_SIZE + FAQIUJI_AUDIO_SAMPLE_RATE * \
+       (FAQIUJI_AUDIO_BITS / 8U) * (AUDIO_RECORD_MAX_MS / 1000U) + \
+       FAQIUJI_FLASH_SECTOR - 1U) / FAQIUJI_FLASH_SECTOR) * FAQIUJI_FLASH_SECTOR)
+#define AUDIO_ERASE_POLL_MS 2U
+#define AUDIO_ERASE_TIMEOUT_MS 1000U
 /* Factory PCM files are also 8 kHz, so they must use the same output rate. */
 #define AUDIO_FACTORY_SAMPLE_PERIOD_US 125
 #define AUDIO_PREVIEW_MAX_MS 20000UL
@@ -46,7 +54,10 @@
 typedef enum {
     AUDIO_STATE_IDLE = 0,
     AUDIO_STATE_PLAY,
+    AUDIO_STATE_RECORD_PREPARE,
     AUDIO_STATE_RECORD,
+    AUDIO_STATE_RECORD_SAVE,
+    AUDIO_STATE_RECORD_CANCEL,
 } FAQIUJI_AUDIO_STATE_E;
 
 typedef enum {
@@ -96,9 +107,15 @@ STATIC UINT32_T sg_capture_last_log_ms;
 STATIC UINT32_T sg_capture_last_log_samples;
 STATIC UINT32_T sg_capture_last_log_input_samples;
 STATIC UINT32_T sg_capture_last_log_flash_bytes;
+STATIC UINT32_T sg_record_erase_offset;
+STATIC UINT32_T sg_record_erase_started_ms;
+STATIC UINT32_T sg_record_poll_ms;
+STATIC UINT32_T sg_record_started_ms;
+STATIC BOOL_T sg_record_finished_report;
+STATIC BOOL_T sg_record_flash_paused;
 
 STATIC VOID_T faqiuji_audio_play_task(VOID_T);
-STATIC VOID_T faqiuji_audio_record_task(VOID_T);
+STATIC OPERATE_RET faqiuji_audio_record_task(VOID_T);
 OPERATE_RET faqiuji_audio_stop(VOID_T);
 
 STATIC VOID_T faqiuji_audio_amp_on(VOID_T)
@@ -245,6 +262,11 @@ STATIC VOID_T faqiuji_audio_capture_stop(VOID_T)
 {
     reg_dfifo_mode &= (UINT8_T)~FLD_AUD_DFIFO0_IN;
     audio_stop();
+#if (BATT_CHECK_ENABLE)
+    /* AMIC replaced the SAR ADC configuration. Invalidate the SDK's VBAT
+     * init cache so the next internal Flash operation samples the right input. */
+    battery_set_detect_enable(battery_get_detect_enable());
+#endif
 }
 
 STATIC UINT16_T faqiuji_audio_capture_write_ptr(VOID_T)
@@ -325,7 +347,7 @@ STATIC OPERATE_RET faqiuji_audio_capture_flush(BOOL_T force)
     count_bytes = (UINT16_T)(count_output_samples * sizeof(UINT16_T));
 
     write_addr = AUDIO_HEADER_SIZE + sg_capture_flash_offset;
-    if (write_addr + count_bytes > FAQIUJI_AUDIO_SLOT_SIZE) {
+    if (write_addr + count_bytes > AUDIO_RECORD_ERASE_SIZE) {
         TAL_PR_ERR("AUDIO RECORD: flash full offset=%u count=%u",
                    sg_capture_flash_offset, count_bytes);
         return OPRT_COM_ERROR;
@@ -396,26 +418,21 @@ STATIC VOID_T faqiuji_audio_record_log(BOOL_T final)
 
 OPERATE_RET faqiuji_audio_record_start(UINT8_T file_id)
 {
-    UINT8_T header[AUDIO_HEADER_SIZE];
-    OPERATE_RET ret;
-
     if (file_id != FAQIUJI_AUDIO_USER_FILE_ID ||
-        sg_audio_state != AUDIO_STATE_IDLE) {
+        sg_audio_state != AUDIO_STATE_IDLE ||
+        AUDIO_RECORD_ERASE_SIZE > FAQIUJI_AUDIO_SLOT_SIZE) {
         return OPRT_INVALID_PARM;
     }
-    ret = faqiuji_ext_flash_audio_erase(file_id);
-    if (ret != OPRT_OK) return ret;
+    sg_record_erase_offset = 0U;
+    sg_record_erase_started_ms = tkl_system_get_millisecond();
+    sg_record_poll_ms = sg_record_erase_started_ms - AUDIO_ERASE_POLL_MS;
+    sg_record_finished_report = FALSE;
+    sg_audio_state = AUDIO_STATE_RECORD_PREPARE;
+    return OPRT_OK;
+}
 
-    put_u32(header, AUDIO_MAGIC);
-    /*
-     * NOR Flash can only change bits from 1 to 0 without another erase.
-     * Leave the size field erased while recording so the final size can be
-     * committed at stop time.
-     */
-    put_u32(&header[4], 0xFFFFFFFFUL);
-    ret = faqiuji_ext_flash_audio_write(file_id, 0, header, sizeof(header));
-    if (ret != OPRT_OK) return ret;
-
+STATIC VOID_T faqiuji_audio_record_capture_start(VOID_T)
+{
     /*
      * record_stop() powers the SAR ADC down. Re-enable its source clock and
      * restore the DFIFO buffer on every new recording, including re-records.
@@ -438,6 +455,7 @@ OPERATE_RET faqiuji_audio_record_start(UINT8_T file_id)
     sg_capture_last_log_flash_bytes = 0;
     sg_capture_decimation_phase = 0;
     sg_capture_decimation_prev = 0;
+    sg_record_started_ms = sg_capture_last_log_ms;
     sg_audio_state = AUDIO_STATE_RECORD;
 
     TAL_PR_INFO("AUDIO RECORD: START file=%u format=%uk/%ubit/mono "
@@ -445,31 +463,55 @@ OPERATE_RET faqiuji_audio_record_start(UINT8_T file_id)
                 "buffer=%uB/%usamples chunk=%uB flash_base=0x%06x "
                 "dfifo_addr=0x%04x dfifo_size=0x%04x mode=0x%02x "
                 "ain=0x%02x dec=0x%02x",
-                file_id, FAQIUJI_AUDIO_SAMPLE_RATE / 1000,
+                FAQIUJI_AUDIO_USER_FILE_ID, FAQIUJI_AUDIO_SAMPLE_RATE / 1000,
                 FAQIUJI_AUDIO_BITS, AUDIO_CAPTURE_INPUT_RATE / 1000,
                 FAQIUJI_AUDIO_SAMPLE_RATE / 1000,
                 AUDIO_CAPTURE_BUFFER_SIZE,
                 AUDIO_CAPTURE_BUFFER_SAMPLES, AUDIO_CAPTURE_CHUNK_SIZE,
                 FAQIUJI_AUDIO_USER_BASE, reg_dfifo0_addr, reg_dfifo0_size,
                 reg_dfifo_mode, reg_dfifo_ain, reg_dfifo_dec_ratio);
-    return OPRT_OK;
 }
 
-OPERATE_RET faqiuji_audio_record_stop(VOID_T)
+STATIC VOID_T faqiuji_audio_record_prepare_task(VOID_T)
+{
+    UINT32_T now = tkl_system_get_millisecond();
+    BOOL_T busy;
+    OPERATE_RET ret;
+
+    if (now - sg_record_poll_ms < AUDIO_ERASE_POLL_MS) return;
+    sg_record_poll_ms = now;
+    ret = faqiuji_ext_flash_get_busy(&busy);
+    if (ret == OPRT_OK) {
+        if (busy) {
+            if (now - sg_record_erase_started_ms < AUDIO_ERASE_TIMEOUT_MS) return;
+            ret = OPRT_TIMEOUT;
+        } else if (sg_audio_state == AUDIO_STATE_RECORD_CANCEL) {
+            sg_audio_state = AUDIO_STATE_IDLE;
+            return;
+        } else if (sg_record_erase_offset == AUDIO_RECORD_ERASE_SIZE) {
+            /* The erased header is committed only after capture is saved. */
+            faqiuji_audio_record_capture_start();
+            return;
+        } else {
+            ret = faqiuji_ext_flash_erase_sector_start(
+                FAQIUJI_AUDIO_USER_BASE + sg_record_erase_offset);
+            if (ret == OPRT_OK) {
+                sg_record_erase_offset += FAQIUJI_FLASH_SECTOR;
+                sg_record_erase_started_ms = now;
+                return;
+            }
+        }
+    }
+    TAL_PR_ERR("AUDIO RECORD: prepare failed offset=%u ret=%d",
+               sg_record_erase_offset, ret);
+    sg_record_finished_report = sg_audio_state == AUDIO_STATE_RECORD_PREPARE;
+    sg_audio_state = AUDIO_STATE_IDLE;
+}
+
+STATIC OPERATE_RET faqiuji_audio_record_finish(OPERATE_RET ret)
 {
     UINT8_T header[AUDIO_HEADER_SIZE];
-    UINT8_T header_bk[AUDIO_HEADER_SIZE];
-    OPERATE_RET ret = OPRT_OK;
-    OPERATE_RET verify_ret;
-
-    if (sg_audio_state != AUDIO_STATE_RECORD) return OPRT_INVALID_PARM;
-
-    faqiuji_audio_record_task();
-    faqiuji_audio_capture_stop();
-    while (faqiuji_audio_capture_available() != 0) {
-        ret = faqiuji_audio_capture_flush(TRUE);
-        if (ret != OPRT_OK) break;
-    }
+    UINT8_T header_bk[AUDIO_HEADER_SIZE] = {0};
 
     put_u32(header, AUDIO_MAGIC);
     put_u32(&header[4], sg_capture_pcm_bytes);
@@ -477,23 +519,110 @@ OPERATE_RET faqiuji_audio_record_stop(VOID_T)
         ret = faqiuji_ext_flash_audio_write(FAQIUJI_AUDIO_USER_FILE_ID,
                                             0, header, sizeof(header));
     }
+    if (ret == OPRT_OK) {
+        ret = faqiuji_ext_flash_audio_read(FAQIUJI_AUDIO_USER_FILE_ID, 0,
+                                           header_bk, sizeof(header_bk));
+        if (ret == OPRT_OK && memcmp(header, header_bk, sizeof(header)) != 0) {
+            ret = OPRT_COM_ERROR;
+        }
+    }
     sg_audio_state = AUDIO_STATE_IDLE;
     faqiuji_audio_record_log(TRUE);
     TAL_PR_INFO("AUDIO RECORD: STOP ret=%d bytes=%u samples=%u",
                 ret, sg_capture_pcm_bytes, sg_capture_sample_count);
-    verify_ret = faqiuji_ext_flash_audio_read(FAQIUJI_AUDIO_USER_FILE_ID, 0,
-                                              header_bk, sizeof(header_bk));
-    TAL_PR_INFO("AUDIO RECORD: HEADER verify_ret=%d magic=0x%08x size=%u",
-                verify_ret, get_u32(header_bk), get_u32(&header_bk[4]));
-    if (ret == OPRT_OK && verify_ret != OPRT_OK) {
-        ret = verify_ret;
-    }
     return ret;
+}
+
+VOID_T faqiuji_audio_record_request_stop(VOID_T)
+{
+    if (sg_audio_state == AUDIO_STATE_RECORD_PREPARE) {
+        /* Let any sector erase already sent to the flash finish. */
+        sg_audio_state = sg_record_erase_offset != 0U ?
+                         AUDIO_STATE_RECORD_CANCEL : AUDIO_STATE_IDLE;
+    } else if (sg_audio_state == AUDIO_STATE_RECORD) {
+        faqiuji_audio_capture_stop();
+        sg_audio_state = AUDIO_STATE_RECORD_SAVE;
+    }
+}
+
+OPERATE_RET faqiuji_audio_record_stop(VOID_T)
+{
+    OPERATE_RET ret = OPRT_OK;
+
+    if (sg_audio_state == AUDIO_STATE_RECORD_PREPARE) {
+        faqiuji_audio_record_request_stop();
+        return OPRT_OK;
+    }
+    faqiuji_audio_record_request_stop();
+    if (sg_audio_state == AUDIO_STATE_RECORD_CANCEL) return OPRT_OK;
+    if (sg_audio_state != AUDIO_STATE_RECORD_SAVE) return OPRT_INVALID_PARM;
+
+    while (faqiuji_audio_capture_available() != 0U && ret == OPRT_OK) {
+        ret = faqiuji_audio_capture_flush(TRUE);
+    }
+    return faqiuji_audio_record_finish(ret);
+}
+
+OPERATE_RET faqiuji_audio_clear_recording(VOID_T)
+{
+    (VOID_T)faqiuji_audio_stop();
+    faqiuji_audio_record_request_stop();
+
+    /* Discard unsaved samples instead of committing a new recording header. */
+    sg_audio_state = AUDIO_STATE_IDLE;
+    sg_record_finished_report = FALSE;
+    sg_play_finished_report = FALSE;
+    return faqiuji_ext_flash_erase(FAQIUJI_AUDIO_USER_BASE, FAQIUJI_AUDIO_SLOT_SIZE);
 }
 
 BOOL_T faqiuji_audio_is_recording(VOID_T)
 {
-    return sg_audio_state == AUDIO_STATE_RECORD;
+    return sg_audio_state == AUDIO_STATE_RECORD_PREPARE ||
+           sg_audio_state == AUDIO_STATE_RECORD;
+}
+
+BOOL_T faqiuji_audio_record_pause_for_flash(VOID_T)
+{
+    OPERATE_RET ret;
+
+    if (sg_audio_state == AUDIO_STATE_IDLE ||
+        sg_audio_state == AUDIO_STATE_PLAY) {
+        return TRUE;
+    }
+    if (sg_audio_state != AUDIO_STATE_RECORD || sg_record_flash_paused) {
+        return FALSE;
+    }
+
+    /* Commit samples already in DFIFO RAM before stopping the capture clock. */
+    ret = faqiuji_audio_capture_flush(TRUE);
+    if (ret != OPRT_OK) {
+        TAL_PR_ERR("AUDIO RECORD: pause before internal Flash failed: %d", ret);
+        return FALSE;
+    }
+    faqiuji_audio_capture_stop();
+    sg_record_flash_paused = TRUE;
+    return TRUE;
+}
+
+VOID_T faqiuji_audio_record_resume_after_flash(VOID_T)
+{
+    if (!sg_record_flash_paused || sg_audio_state != AUDIO_STATE_RECORD) {
+        return;
+    }
+
+    adc_enable_clk_24m_to_sar_adc(1);
+    audio_config_mic_buf(sg_capture_buffer, AUDIO_CAPTURE_BUFFER_SIZE);
+    audio_amic_init(AUDIO_8K);
+    sg_capture_read_sample = get_mic_wr_ptr() &
+                             (AUDIO_CAPTURE_BUFFER_SAMPLES - 1);
+    sg_record_flash_paused = FALSE;
+}
+
+BOOL_T faqiuji_audio_take_record_finished(VOID_T)
+{
+    BOOL_T finished = sg_record_finished_report;
+    sg_record_finished_report = FALSE;
+    return finished;
 }
 
 /* Load one audio source into the double buffer and start the PCM stream. */
@@ -503,6 +632,7 @@ STATIC OPERATE_RET faqiuji_audio_play_begin(UINT8_T file_id,
     // faqiuji_audio_amp_on();
     // return OPRT_OK;
     UINT8_T header[AUDIO_HEADER_SIZE];
+    BOOL_T flash_busy;
     OPERATE_RET ret;
     TAL_PR_INFO("AUDIO PLAY: begin file=%d mode=%d state=%d",
                 file_id, mode, sg_audio_state);
@@ -511,6 +641,9 @@ STATIC OPERATE_RET faqiuji_audio_play_begin(UINT8_T file_id,
                    file_id, sg_audio_state);
         return OPRT_INVALID_PARM;
     }
+    ret = faqiuji_ext_flash_get_busy(&flash_busy);
+    if (ret != OPRT_OK) return ret;
+    if (flash_busy) return OPRT_COM_ERROR;
 
     if (file_id == FAQIUJI_AUDIO_FACTORY_SOUND_1 ||
         file_id == FAQIUJI_AUDIO_FACTORY_SOUND_2) {
@@ -623,16 +756,15 @@ OPERATE_RET faqiuji_audio_stop(VOID_T)
     TAL_PR_INFO("AUDIO PLAY: stop state=%d mode=%d isr_count=%u isr_errors=%u",
                 sg_audio_state, sg_play_mode, sg_play_isr_count,
                 sg_play_isr_error_count);
-    if (sg_audio_state == AUDIO_STATE_PLAY) {
-        if (sg_preview_timer != NULL) tal_sw_timer_stop(sg_preview_timer);
-        tkl_timer_stop(AUDIO_TIMER_CH);
-        pwm_set_cmp((pwm_id)AUDIO_PWM_CH, 0);
-        tal_pwm_stop(AUDIO_PWM_CH);
-        sg_pwm_quant_error = 0;
-        faqiuji_audio_amp_off();
-        if (sg_play_mode == AUDIO_PLAY_MODE_FULL) {
-            sg_play_finished_report = TRUE;
-        }
+    if (sg_audio_state != AUDIO_STATE_PLAY) return OPRT_OK;
+    if (sg_preview_timer != NULL) tal_sw_timer_stop(sg_preview_timer);
+    tkl_timer_stop(AUDIO_TIMER_CH);
+    pwm_set_cmp((pwm_id)AUDIO_PWM_CH, 0);
+    tal_pwm_stop(AUDIO_PWM_CH);
+    sg_pwm_quant_error = 0;
+    faqiuji_audio_amp_off();
+    if (sg_play_mode == AUDIO_PLAY_MODE_FULL) {
+        sg_play_finished_report = TRUE;
     }
     sg_audio_state = AUDIO_STATE_IDLE;
     sg_play_mode = AUDIO_PLAY_MODE_FULL;
@@ -695,8 +827,33 @@ STATIC VOID_T faqiuji_audio_play_task(VOID_T)
 
 VOID_T faqiuji_audio_task(VOID_T)
 {
+    if (sg_audio_state == AUDIO_STATE_RECORD_PREPARE ||
+        sg_audio_state == AUDIO_STATE_RECORD_CANCEL) {
+        faqiuji_audio_record_prepare_task();
+        return;
+    }
+    if (sg_audio_state == AUDIO_STATE_RECORD_SAVE) {
+        if (faqiuji_audio_capture_available() != 0U) {
+            OPERATE_RET ret = faqiuji_audio_capture_flush(TRUE);
+            if (ret != OPRT_OK) (VOID_T)faqiuji_audio_record_finish(ret);
+        } else {
+            (VOID_T)faqiuji_audio_record_finish(OPRT_OK);
+        }
+        return;
+    }
     if (sg_audio_state == AUDIO_STATE_RECORD) {
-        faqiuji_audio_record_task();
+        UINT32_T now = tkl_system_get_millisecond();
+        if (now - sg_record_started_ms >= AUDIO_RECORD_MAX_MS) {
+            faqiuji_audio_record_request_stop();
+            sg_record_finished_report = TRUE;
+        } else {
+            OPERATE_RET ret = faqiuji_audio_record_task();
+            if (ret != OPRT_OK) {
+                faqiuji_audio_capture_stop();
+                (VOID_T)faqiuji_audio_record_finish(ret);
+                sg_record_finished_report = TRUE;
+            }
+        }
         return;
     }
     if (sg_audio_state == AUDIO_STATE_PLAY &&
@@ -719,9 +876,10 @@ VOID_T faqiuji_audio_task(VOID_T)
     if (sg_audio_state == AUDIO_STATE_PLAY) faqiuji_audio_play_task();
 }
 
-STATIC VOID_T faqiuji_audio_record_task(VOID_T)
+STATIC OPERATE_RET faqiuji_audio_record_task(VOID_T)
 {
     UINT16_T available;
+    OPERATE_RET ret;
 
     available = faqiuji_audio_capture_available();
     if (available >= AUDIO_CAPTURE_BUFFER_SAMPLES -
@@ -733,13 +891,18 @@ STATIC VOID_T faqiuji_audio_record_task(VOID_T)
                    faqiuji_audio_capture_read_ptr(), sg_capture_overruns);
     }
 
-    if (faqiuji_audio_capture_flush(FALSE) != OPRT_OK) {
-        return;
-    }
-    faqiuji_audio_record_log(FALSE);
+    ret = faqiuji_audio_capture_flush(FALSE);
+    if (ret == OPRT_OK) faqiuji_audio_record_log(FALSE);
+    return ret;
 }
 
 BOOL_T faqiuji_audio_is_playing(VOID_T) { return sg_audio_state == AUDIO_STATE_PLAY; }
+
+BOOL_T faqiuji_audio_is_playing_file(UINT8_T file_id)
+{
+    return sg_file_id == file_id && faqiuji_audio_is_playing();
+}
+
 UINT8_T faqiuji_audio_get_volume(VOID_T) { return sg_volume; }
 
 BOOL_T faqiuji_audio_take_play_finished(VOID_T)

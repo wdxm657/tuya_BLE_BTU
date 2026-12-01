@@ -20,9 +20,16 @@ UINT8_T faqiuji_audio_get_volume(VOID_T);
 BOOL_T faqiuji_audio_take_play_finished(VOID_T);
 VOID_T faqiuji_audio_task(VOID_T);
 BOOL_T faqiuji_audio_is_playing(VOID_T);
+BOOL_T faqiuji_audio_is_playing_file(UINT8_T file_id);
 OPERATE_RET faqiuji_audio_record_start(UINT8_T file_id);
 OPERATE_RET faqiuji_audio_record_stop(VOID_T);
+VOID_T faqiuji_audio_record_request_stop(VOID_T);
 BOOL_T faqiuji_audio_is_recording(VOID_T);
+BOOL_T faqiuji_audio_take_record_finished(VOID_T);
+OPERATE_RET faqiuji_audio_clear_recording(VOID_T);
+/* Guard a Tuya internal-Flash operation against the recording state machine. */
+BOOL_T faqiuji_audio_record_pause_for_flash(VOID_T);
+VOID_T faqiuji_audio_record_resume_after_flash(VOID_T);
 
 #ifdef __cplusplus
 }

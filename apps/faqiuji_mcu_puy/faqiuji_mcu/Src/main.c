@@ -122,7 +122,7 @@ static void APP_GpioInit(void)
   gpio.Pull = GPIO_PULLUP;
   gpio.Pin = KEY;
   HAL_GPIO_Init(GPIOC, &gpio);
-  gpio.Pull = GPIO_NOPULL;
+  gpio.Pull = GPIO_PULLUP;
   gpio.Pin = CHARGE_STATE;
   HAL_GPIO_Init(GPIOB, &gpio);
   gpio.Pin = USB_DET;

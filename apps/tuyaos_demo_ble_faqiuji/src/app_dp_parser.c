@@ -49,7 +49,6 @@ STATIC UINT16_T sg_standby_tease_min = 20U;
 STATIC UINT8_T sg_motor_speed = 1U;
 STATIC UINT8_T sg_sound_mode = 0U;
 STATIC UINT8_T sg_volume = 100U;
-STATIC UINT32_T sg_record_start_ms;
 STATIC BOOL_T sg_sleep_audio_active;
 STATIC UINT8_T sg_sleep_audio_phase;
 STATIC UINT32_T sg_sleep_phase_start_ms;
@@ -80,6 +79,7 @@ typedef struct {
     /* Append fields to preserve the version 1 layout. */
     UINT8_T motor_speed;
 } faqiuji_dp_flash_data_t;
+
 #pragma pack()
 
 STATIC VOID_T app_dp_set_defaults(VOID_T)
@@ -97,7 +97,14 @@ STATIC VOID_T app_dp_set_defaults(VOID_T)
 OPERATE_RET app_dp_save_persistent(VOID_T)
 {
     faqiuji_dp_flash_data_t data = {0};
+    BOOL_T record_guard;
     OPERATE_RET ret;
+
+    record_guard = faqiuji_audio_record_pause_for_flash();
+    if (!record_guard) {
+        TAL_PR_ERR("FAQIUJI config save blocked while recording Flash is busy");
+        return OPRT_COM_ERROR;
+    }
 
     data.magic = FAQIUJI_DP_FLASH_MAGIC;
     data.version = FAQIUJI_DP_FLASH_VERSION;
@@ -113,6 +120,7 @@ OPERATE_RET app_dp_save_persistent(VOID_T)
                           FAQIUJI_DP_FLASH_ERASE_SIZE);
     if (ret != OPRT_OK) {
         TAL_PR_ERR("FAQIUJI flash erase failed: %d", ret);
+        faqiuji_audio_record_resume_after_flash();
         return ret;
     }
     ret = tal_flash_write(USER_FLASH_ADDR_FAQIUJI,
@@ -121,6 +129,7 @@ OPERATE_RET app_dp_save_persistent(VOID_T)
                 ret, data.switch_enabled, data.launch_mode,
                 data.auto_tease_count, data.standby_tease_min,
                 data.sound_mode, data.volume, data.motor_speed);
+    faqiuji_audio_record_resume_after_flash();
     return ret;
 }
 
@@ -192,23 +201,20 @@ OPERATE_RET app_dp_reset_to_defaults(VOID_T)
     sg_sleep_audio_active = FALSE;
     sg_sleep_audio_phase = 0U;
     sg_sleep_phase_start_ms = 0U;
-    sg_record_start_ms = 0U;
-    if (faqiuji_audio_is_recording()) {
-        ret = faqiuji_audio_record_stop();
-        if (ret != OPRT_OK) {
-            TAL_PR_ERR("FACTORY RESET: stop recording failed=%d", ret);
-        }
-    }
-    (VOID_T)faqiuji_audio_stop();
-    (VOID_T)faqiuji_audio_take_play_finished();
     app_dp_set_defaults();
     (VOID_T)faqiuji_audio_set_volume(sg_volume);
     sg_work_state = 1U;
     sg_work_valid = FALSE;
     sg_fault_valid = FALSE;
 
-    /* One CONFIG_SYNC also turns the PUYA motor off. */
+    /* Turn the PUYA motor off before the multi-sector erase. */
     sync_ret = app_dp_sync_to_mcu();
+    ret = faqiuji_audio_clear_recording();
+    if (ret != OPRT_OK) {
+        TAL_PR_ERR("FACTORY RESET: clear recording failed=%d", ret);
+        return ret;
+    }
+    TAL_PR_INFO("FACTORY RESET: user recording erased");
     ret = app_dp_save_persistent();
     TAL_PR_INFO("FACTORY RESET: defaults saved=%d mcu_sync=%d",
                 ret, sync_ret);
@@ -268,14 +274,20 @@ STATIC UINT8_T app_mode_to_launch_mode(CONST UINT8_T *data, UINT16_T len)
     return 0xFFU;
 }
 
-STATIC VOID_T app_audio_stop_current(VOID_T)
+STATIC OPERATE_RET app_audio_stop_recording_for_playback(VOID_T)
 {
-    if (faqiuji_audio_is_playing()) {
-        faqiuji_audio_stop();
+    UINT8_T recording = 0U;
+    OPERATE_RET ret;
+
+    if (!faqiuji_audio_is_recording()) {
+        return OPRT_OK;
     }
-    if (faqiuji_audio_is_recording()) {
-        faqiuji_audio_record_stop();
+    ret = faqiuji_audio_record_stop();
+    TAL_PR_INFO("DP AUDIO: stop recording ret=%d", ret);
+    if (!faqiuji_audio_is_recording()) {
+        (VOID_T)app_dp_report(DP_ID_SOUND, &recording, DT_BOOL_LEN);
     }
+    return ret;
 }
 
 STATIC UINT8_T app_dp_type(UINT8_T dp_id)
@@ -414,20 +426,31 @@ OPERATE_RET app_dp_parser(UINT8_T* buf, UINT32_T size)
             }
             break;
         }
-        case DP_ID_SOUND_MODE:
+        case DP_ID_SOUND_MODE: {
+            UINT8_T file_id;
+            BOOL_T same_file;
+            OPERATE_RET audio_ret;
+
             TAL_PR_INFO("DP SOUND_MODE: len=%u type=%u first=%u",
                         g_cmd.dp_data_len, g_cmd.dp_type,
                         g_cmd.dp_data_len ? g_cmd.dp_data[0] : 0);
-            app_audio_stop_current();
-            {
-                UINT8_T file_id = app_sound_mode_to_file(g_cmd.dp_data, g_cmd.dp_data_len);
-                sg_comfort_sound_file = file_id;
-                sg_sound_mode = (file_id == FAQIUJI_AUDIO_FACTORY_SOUND_2) ? 1U : 0U;
-                (VOID_T)app_dp_save_persistent();
-                OPERATE_RET audio_ret = faqiuji_audio_preview_start(file_id);
+            file_id = app_sound_mode_to_file(g_cmd.dp_data, g_cmd.dp_data_len);
+            same_file = faqiuji_audio_is_playing_file(file_id);
+            (VOID_T)app_audio_stop_recording_for_playback();
+            sg_comfort_sound_file = file_id;
+            sg_sound_mode = (file_id == FAQIUJI_AUDIO_FACTORY_SOUND_2) ? 1U : 0U;
+            (VOID_T)app_dp_save_persistent();
+
+            if (faqiuji_audio_is_playing()) {
+                audio_ret = faqiuji_audio_stop();
+                TAL_PR_INFO("DP SOUND_MODE: stop playback ret=%d", audio_ret);
+            }
+            if (!same_file) {
+                audio_ret = faqiuji_audio_preview_start(file_id);
                 TAL_PR_INFO("DP SOUND_MODE: start file=%u ret=%d", file_id, audio_ret);
             }
             break;
+        }
         case DP_ID_SOUND:
             if (g_cmd.dp_data_len != DT_BOOL_LEN) {
                 TAL_PR_ERR("DP SOUND: invalid data length=%u",
@@ -446,18 +469,11 @@ OPERATE_RET app_dp_parser(UINT8_T* buf, UINT32_T size)
                     if (!faqiuji_audio_is_recording()) {
                         ret = faqiuji_audio_record_start(
                             FAQIUJI_AUDIO_USER_FILE_ID);
-                        if (ret != OPRT_OK) {
-                            g_cmd.dp_data[0] = 0;
-                        } else {
-                            sg_record_start_ms = tkl_system_get_millisecond();
-                        }
                     }
-                } else if (faqiuji_audio_is_recording()) {
-                    ret = faqiuji_audio_record_stop();
-                    if (ret != OPRT_OK) {
-                        g_cmd.dp_data[0] = 1;
-                    }
+                } else {
+                    faqiuji_audio_record_request_stop();
                 }
+                g_cmd.dp_data[0] = faqiuji_audio_is_recording() ? 1U : 0U;
                 TAL_PR_INFO("DP SOUND: record_ret=%d final=%u", ret,
                             g_cmd.dp_data[0]);
             }
@@ -473,19 +489,17 @@ OPERATE_RET app_dp_parser(UINT8_T* buf, UINT32_T size)
                 return OPRT_INVALID_PARM;
             }
             if (app_dp_is_true(g_cmd.dp_data, g_cmd.dp_data_len)) {
-                if (faqiuji_audio_is_recording()) {
-                    OPERATE_RET stop_ret = faqiuji_audio_record_stop();
-                    TAL_PR_INFO("DP PLAY: stop recording ret=%d", stop_ret);
+                OPERATE_RET play_ret = app_audio_stop_recording_for_playback();
+                if (faqiuji_audio_is_playing()) {
+                    (VOID_T)faqiuji_audio_stop();
                 }
-                app_audio_stop_current();
-                {
-                    OPERATE_RET play_ret =
-                        faqiuji_audio_play_start(FAQIUJI_AUDIO_USER_FILE_ID);
-                    TAL_PR_INFO("DP PLAY: start user recording file=%u ret=%d",
-                                FAQIUJI_AUDIO_USER_FILE_ID, play_ret);
-                    if (play_ret != OPRT_OK) {
-                        g_cmd.dp_data[0] = 0;
-                    }
+                if (play_ret == OPRT_OK) {
+                    play_ret = faqiuji_audio_play_start(FAQIUJI_AUDIO_USER_FILE_ID);
+                }
+                TAL_PR_INFO("DP PLAY: start user recording file=%u ret=%d",
+                            FAQIUJI_AUDIO_USER_FILE_ID, play_ret);
+                if (play_ret != OPRT_OK) {
+                    g_cmd.dp_data[0] = 0;
                 }
             } else if (faqiuji_audio_is_playing()) {
                 OPERATE_RET stop_ret = faqiuji_audio_stop();
@@ -669,11 +683,8 @@ VOID_T app_dp_process_audio_events(VOID_T)
     UINT8_T value = 0;
     UINT32_T now = tkl_system_get_millisecond();
 
-    if (faqiuji_audio_is_recording() &&
-        (now - sg_record_start_ms) >= 10000UL) {
-        if (faqiuji_audio_record_stop() == OPRT_OK) {
-            app_dp_report(DP_ID_SOUND, &value, DT_BOOL_LEN);
-        }
+    if (faqiuji_audio_take_record_finished()) {
+        app_dp_report(DP_ID_SOUND, &value, DT_BOOL_LEN);
     }
 
     if (faqiuji_audio_take_play_finished()) {

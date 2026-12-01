@@ -298,7 +298,7 @@ VOID_T faqiuji_mcu_protocol_process(VOID_T)
         TAL_PR_INFO("MCU KEY: long press release -> factory reset/pairing");
         reset_ret = app_dp_reset_to_defaults();
         if (reset_ret != OPRT_OK) {
-            TAL_PR_ERR("FACTORY RESET: defaults/sync failed=%d", reset_ret);
+            TAL_PR_ERR("FACTORY RESET: failed=%d", reset_ret);
             return;
         }
         if (tuya_app_get_conn_handle() != 0xFFFFU) {

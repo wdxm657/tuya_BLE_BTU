@@ -48,13 +48,10 @@ STATIC OPERATE_RET flash_wait_ready(VOID_T)
     return OPRT_TIMEOUT;
 }
 
-STATIC OPERATE_RET flash_write_enable(VOID_T)
+STATIC OPERATE_RET flash_write_enable_ready(VOID_T)
 {
     UINT8_T status = 0;
-    OPERATE_RET ret = flash_wait_ready();
-    if (ret != OPRT_OK) return ret;
-
-    ret = flash_cmd(FLASH_CMD_WREN);
+    OPERATE_RET ret = flash_cmd(FLASH_CMD_WREN);
     if (ret != OPRT_OK) return ret;
 
     ret = flash_read_status(&status);
@@ -65,6 +62,12 @@ STATIC OPERATE_RET flash_write_enable(VOID_T)
         return OPRT_COM_ERROR;
     }
     return OPRT_OK;
+}
+
+STATIC OPERATE_RET flash_write_enable(VOID_T)
+{
+    OPERATE_RET ret = flash_wait_ready();
+    return ret == OPRT_OK ? flash_write_enable_ready() : ret;
 }
 
 STATIC BOOL_T flash_jedec_id_valid(CONST UINT8_T *id)
@@ -234,20 +237,15 @@ OPERATE_RET faqiuji_ext_flash_write(UINT32_T addr, CONST UINT8_T *buf, UINT32_T 
 
 OPERATE_RET faqiuji_ext_flash_erase(UINT32_T addr, UINT32_T len)
 {
-    UINT8_T tx[4];
     OPERATE_RET ret;
     if (!sg_flash_ready || len == 0 || addr + len > FAQIUJI_FLASH_SIZE ||
         (addr & (FAQIUJI_FLASH_SECTOR - 1)) != 0 || (len & (FAQIUJI_FLASH_SECTOR - 1)) != 0) {
         return OPRT_INVALID_PARM;
     }
+    ret = flash_wait_ready();
+    if (ret != OPRT_OK) return ret;
     while (len) {
-        ret = flash_write_enable();
-        if (ret != OPRT_OK) return ret;
-        tx[0] = FLASH_CMD_SE;
-        tx[1] = (UINT8_T)(addr >> 16);
-        tx[2] = (UINT8_T)(addr >> 8);
-        tx[3] = (UINT8_T)addr;
-        ret = tal_spi_send(FLASH_SPI, tx, sizeof(tx));
+        ret = faqiuji_ext_flash_erase_sector_start(addr);
         if (ret != OPRT_OK) return ret;
         ret = flash_wait_ready();
         if (ret != OPRT_OK) return ret;
@@ -257,10 +255,30 @@ OPERATE_RET faqiuji_ext_flash_erase(UINT32_T addr, UINT32_T len)
     return OPRT_OK;
 }
 
-OPERATE_RET faqiuji_ext_flash_audio_erase(UINT8_T file_id)
+OPERATE_RET faqiuji_ext_flash_get_busy(BOOL_T *busy)
 {
-    if (file_id != FAQIUJI_AUDIO_USER_FILE_ID) return OPRT_INVALID_PARM;
-    return faqiuji_ext_flash_erase(FAQIUJI_AUDIO_USER_BASE, FAQIUJI_AUDIO_SLOT_SIZE);
+    UINT8_T status;
+    OPERATE_RET ret;
+
+    if (!sg_flash_ready || busy == NULL) return OPRT_INVALID_PARM;
+    ret = flash_read_status(&status);
+    if (ret == OPRT_OK) *busy = (status & 1U) != 0U;
+    return ret;
+}
+
+OPERATE_RET faqiuji_ext_flash_erase_sector_start(UINT32_T addr)
+{
+    UINT8_T tx[4] = {FLASH_CMD_SE, (UINT8_T)(addr >> 16),
+                     (UINT8_T)(addr >> 8), (UINT8_T)addr};
+    OPERATE_RET ret;
+
+    if (!sg_flash_ready || addr >= FAQIUJI_FLASH_SIZE ||
+        (addr & (FAQIUJI_FLASH_SECTOR - 1U)) != 0U) {
+        return OPRT_INVALID_PARM;
+    }
+    ret = flash_write_enable_ready();
+    if (ret != OPRT_OK) return ret;
+    return tal_spi_send(FLASH_SPI, tx, sizeof(tx));
 }
 
 OPERATE_RET faqiuji_ext_flash_audio_read(UINT8_T file_id, UINT32_T offset, UINT8_T *buf, UINT32_T len)

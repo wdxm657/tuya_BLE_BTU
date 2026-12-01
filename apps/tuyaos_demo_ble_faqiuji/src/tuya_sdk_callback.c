@@ -49,6 +49,7 @@
 #define  TUYA_BLE_BULKDATA_BLOCK_SIZE 512
 #endif
 #define SHOUQUAN 0
+#define BLE_LED_BLINK_MS 500U
 
 /***********************************************************************
  ********************* struct ******************************************
@@ -59,6 +60,17 @@
  ********************* variable ****************************************
  **********************************************************************/
 UINT16_T tal_app_server_conn_handle = 0xFFFF;
+
+typedef enum {
+    BLE_LED_OFF = 0,
+    BLE_LED_BLUE_BLINK,
+    BLE_LED_GREEN_BLINK,
+    BLE_LED_GREEN_SOLID,
+} BLE_LED_MODE_E;
+
+STATIC TIMER_ID s_ble_led_timer;
+STATIC BLE_LED_MODE_E s_ble_led_mode;
+STATIC BOOL_T s_ble_led_on;
 
 /* DP定时上报（向APP周期性通知） */
 STATIC TIMER_ID s_dp_report_timer_id = NULL;
@@ -124,6 +136,60 @@ STATIC VOID_T dp_report_timeout_handler(TIMER_ID timer_id, VOID_T *arg)
         // TAL_PR_INFO("PING MCU");
         ping_tick = 0U;
         // (VOID_T)faqiuji_mcu_ping_periodic();
+    }
+}
+
+STATIC VOID_T faqiuji_ble_led_write(VOID_T)
+{
+    tal_gpio_write(LED_B, s_ble_led_on && s_ble_led_mode == BLE_LED_BLUE_BLINK
+                          ? TUYA_GPIO_LEVEL_LOW : TUYA_GPIO_LEVEL_HIGH);
+    tal_gpio_write(LED_G, s_ble_led_on && (s_ble_led_mode == BLE_LED_GREEN_BLINK ||
+                                         s_ble_led_mode == BLE_LED_GREEN_SOLID)
+                          ? TUYA_GPIO_LEVEL_LOW : TUYA_GPIO_LEVEL_HIGH);
+}
+
+STATIC VOID_T faqiuji_ble_led_blink(TIMER_ID timer_id, VOID_T *arg)
+{
+    (VOID_T)timer_id;
+    (VOID_T)arg;
+    s_ble_led_on = !s_ble_led_on;
+    faqiuji_ble_led_write();
+}
+
+STATIC VOID_T faqiuji_ble_led_update(VOID_T)
+{
+    BLE_LED_MODE_E mode;
+
+    switch (tuya_ble_connect_status_get()) {
+        case BONDING_CONN:
+            mode = BLE_LED_GREEN_SOLID;
+            break;
+        case BONDING_UNCONN:
+        case BONDING_UNAUTH_CONN:
+            mode = BLE_LED_GREEN_BLINK;
+            break;
+        default:
+            mode = BLE_LED_BLUE_BLINK;
+            break;
+    }
+
+    if (mode == s_ble_led_mode) {
+        return;
+    }
+
+    if (s_ble_led_timer != NULL &&
+        (s_ble_led_mode == BLE_LED_BLUE_BLINK || s_ble_led_mode == BLE_LED_GREEN_BLINK)) {
+        (VOID_T)tal_sw_timer_stop(s_ble_led_timer);
+    }
+
+    s_ble_led_on = FALSE;
+    faqiuji_ble_led_write();
+    s_ble_led_mode = mode;
+    s_ble_led_on = TRUE;
+    faqiuji_ble_led_write();
+
+    if (s_ble_led_timer != NULL && mode != BLE_LED_GREEN_SOLID) {
+        (VOID_T)tal_sw_timer_start(s_ble_led_timer, BLE_LED_BLINK_MS, TAL_TIMER_CYCLE);
     }
 }
 
@@ -305,8 +371,8 @@ STATIC VOID_T faqiuji_board_io_init(VOID_T)
     tal_gpio_init(NOR_FLASH_WP, &high_cfg);
     tal_gpio_init(SPK_CTRL, &high_cfg);
     tal_gpio_init(SPK_POWER_CON, &high_cfg);
-    tal_gpio_init(LED_G, &low_cfg);
-    // tal_gpio_init(LED_B, &low_cfg);
+    tal_gpio_init(LED_G, &high_cfg);
+    tal_gpio_init(LED_B, &high_cfg);
 }
 
 OPERATE_RET app_config_info_set(VOID_T)
@@ -392,6 +458,7 @@ OPERATE_RET tuya_init_last(VOID_T)
     tal_uart_rx_reg_irq_cb(TUYA_UART_NUM_0, tuya_uart_irq_rx_cb);
 
     tuya_ble_protocol_init();
+    (VOID_T)tal_sw_timer_create(faqiuji_ble_led_blink, NULL, &s_ble_led_timer);
 
 #if defined(TUYA_SDK_TEST) && (TUYA_SDK_TEST == 1)
     tal_sdk_test_init();
@@ -414,7 +481,6 @@ OPERATE_RET tuya_init_last(VOID_T)
     tuya_ble_bulkdata_cb.report_cb = tuya_ble_bulkdata_report_cb;
     tuya_ble_bulk_data_init(&tuya_ble_external_param, &tuya_ble_bulkdata_cb);
 
-    // app_led_timer_start();
 #if defined(APP_PRODUCT_TEST) && (APP_PRODUCT_TEST == 1)
     app_product_test_init();
 #endif // APP_PRODUCT_TEST
@@ -429,6 +495,7 @@ OPERATE_RET tuya_main_loop(VOID_T)
 #if !TUYA_BLE_USE_OS
     tuya_ble_main_tasks_exec();
 #endif
+    faqiuji_ble_led_update();
 #if !SHOUQUAN
     faqiuji_mcu_protocol_process();
     faqiuji_audio_task();

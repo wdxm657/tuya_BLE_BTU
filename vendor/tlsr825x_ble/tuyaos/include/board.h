@@ -216,11 +216,10 @@ extern unsigned int ota_program_offset;
 
 #endif
 
-#if (BOARD_ENABLE_LOG)
 #ifndef BOARD_LOG_TX_PIN
-#define BOARD_LOG_TX_PIN                        (TUYA_GPIO_NUM_28) // D4 调试日志输出引脚
+// PD4 is the blue LED. Disable GPIO log output unless another TX pin is configured.
+#define BOARD_LOG_TX_PIN                        (TUYA_GPIO_NUM_MAX) // D4 调试日志输出引脚
 
-#endif
 #endif
 
 // 音频文件保存到外部FLASH
@@ -238,8 +237,7 @@ extern unsigned int ota_program_offset;
 
 
 #define LED_G TUYA_GPIO_NUM_1   // 蓝牙指示灯绿色 PA1
-// LED IO暂时给调试日志输出使用
-// #define LED_B TUYA_GPIO_NUM_28  // 蓝牙指示灯蓝色 PD4
+#define LED_B TUYA_GPIO_NUM_28  // 蓝牙指示灯蓝色 PD4
 
 #endif
 

@@ -12,7 +12,7 @@
 // 50/250=0.2   4.2v计算用2.5f
 #define FAQIUJI_BATTERY_DIVIDER_RATIO      2.5f
 #define FAQIUJI_BATTERY_LOW_PERCENT        20U
-#define FAQIUJI_BATTERY_FULL_PERCENT       90U
+#define FAQIUJI_BATTERY_FULL_PERCENT       100U
 #define FAQIUJI_BATTERY_CHARGE_STEP_MS     5000UL
 #define FAQIUJI_BATTERY_DISCHARGE_STEP_MS  30000UL
 
@@ -209,7 +209,7 @@ static void faqiuji_charge_led_task(uint8_t battery, uint8_t charging)
   if (charging != 0U) {
     HAL_GPIO_WritePin(GPIOB, LED_R, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(GPIOB, LED_G, GPIO_PIN_SET);
-  } else if (battery >= FAQIUJI_BATTERY_FULL_PERCENT) {
+  } else if (battery >= FAQIUJI_BATTERY_FULL_PERCENT || (HAL_GPIO_ReadPin(GPIOB, CHARGE_STATE) == GPIO_PIN_RESET)) {
     HAL_GPIO_WritePin(GPIOB, LED_R, GPIO_PIN_SET);
     HAL_GPIO_WritePin(GPIOB, LED_G, GPIO_PIN_RESET);
   } else if (battery <= FAQIUJI_BATTERY_LOW_PERCENT) {
@@ -272,7 +272,7 @@ void faqiuji_device_init(void)
   sg_ball_last = 0U;
   sg_ir_high_count = 0U;
   sg_usb_last = (HAL_GPIO_ReadPin(GPIOF, USB_DET) == GPIO_PIN_RESET) ? 1U : 0U;
-  sg_charge_last = (HAL_GPIO_ReadPin(GPIOB, CHARGE_STATE) == GPIO_PIN_SET) ? 1U : 0U;
+  sg_charge_last = (HAL_GPIO_ReadPin(GPIOB, CHARGE_STATE) == GPIO_PIN_RESET) ? 1U : 0U;
   sg_charging = sg_charge_last;
   sg_battery_initialized = 0U;
   sg_battery_usb_last = sg_usb_last;
@@ -415,10 +415,12 @@ void faqiuji_device_sensor_task(void *argument)
     if ((uint32_t)(now - last_sensor_poll) >= 20U) {
       last_sensor_poll = now;
       usb = (HAL_GPIO_ReadPin(GPIOF, USB_DET) == GPIO_PIN_RESET) ? 1U : 0U;
-      charging = (HAL_GPIO_ReadPin(GPIOB, CHARGE_STATE) == GPIO_PIN_SET) ?
-                 1U : 0U;
+      charging = usb \
+                 && (HAL_GPIO_ReadPin(GPIOB, CHARGE_STATE) == GPIO_PIN_RESET) ? 1U : 0U
+                 ;
       radar = (HAL_GPIO_ReadPin(GPIOA, LEIDA_IN_O) == GPIO_PIN_SET) ?
               1U : 0U;
+      // faqiuji_protocol_debug_string("%d  %d", usb, charging);
       // data[0] = charging;
       // faqiuji_protocol_status_event(FAQIUJI_EVENT_CHARGE, data, 1U);
       if (usb != sg_usb_last) {
@@ -505,7 +507,13 @@ void faqiuji_device_power_task(void *argument)
         }
       }
 
-      sg_battery_percent = battery;
+      if (HAL_GPIO_ReadPin(GPIOB, CHARGE_STATE) == GPIO_PIN_RESET)
+      {
+        sg_battery_percent = 100;
+      }else{
+        sg_battery_percent = battery;
+      }
+      
       if (sg_battery_last != battery) {
         sg_battery_last = battery;
         data[0] = battery;

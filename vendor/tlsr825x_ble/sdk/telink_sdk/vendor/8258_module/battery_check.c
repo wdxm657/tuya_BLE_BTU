@@ -128,6 +128,8 @@ int app_battery_power_check(u16 alram_vol_mv)
 
     batt_vol_mv = adc_sample_and_get_result();
 	if(batt_vol_mv < alram_vol_mv){
+		TAL_PR_WARN("VBAT low: %u mV < %u mV; entering deep sleep",
+		            (unsigned int)batt_vol_mv, (unsigned int)alram_vol_mv);
 		bls_pm_registerFuncBeforeSuspend( &app_suspend_enter_low_battery );
 		cpu_sleep_wakeup(DEEPSLEEP_MODE, PM_WAKEUP_TIMER, clock_time() + 1000*CLOCK_SYS_CLOCK_1MS);  //deepsleep
 		return 1;

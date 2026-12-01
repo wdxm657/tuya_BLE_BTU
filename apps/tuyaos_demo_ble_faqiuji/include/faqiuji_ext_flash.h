@@ -30,7 +30,9 @@ OPERATE_RET faqiuji_ext_flash_init(VOID_T);
 OPERATE_RET faqiuji_ext_flash_read(UINT32_T addr, UINT8_T *buf, UINT32_T len);
 OPERATE_RET faqiuji_ext_flash_write(UINT32_T addr, CONST UINT8_T *buf, UINT32_T len);
 OPERATE_RET faqiuji_ext_flash_erase(UINT32_T addr, UINT32_T len);
-OPERATE_RET faqiuji_ext_flash_audio_erase(UINT8_T file_id);
+OPERATE_RET faqiuji_ext_flash_get_busy(BOOL_T *busy);
+/* Start one sector erase after checking that the flash is idle. */
+OPERATE_RET faqiuji_ext_flash_erase_sector_start(UINT32_T addr);
 OPERATE_RET faqiuji_ext_flash_audio_read(UINT8_T file_id, UINT32_T offset, UINT8_T *buf, UINT32_T len);
 OPERATE_RET faqiuji_ext_flash_audio_write(UINT8_T file_id, UINT32_T offset, CONST UINT8_T *buf, UINT32_T len);
 
