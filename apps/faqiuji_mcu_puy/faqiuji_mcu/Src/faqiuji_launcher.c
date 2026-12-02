@@ -21,11 +21,11 @@ static volatile FAQIUJI_LAUNCH_STATE_E sg_state;
 static uint32_t faqiuji_launcher_duty(void)
 {
   /*
-   * DP 102: speed 1..100 maps continuously to 40..85% duty.
-   * 1..33, 34..66 and 67..100 are the low/middle/high ranges,
+   * DP 102: speed 1..100 maps continuously to 27..80% duty.
+   * 1..26, 27..55 and 56..100 are the low/middle/high ranges,
    * but there are no longer fixed duty values for those ranges.
    */
-  return 40U + (((uint32_t)sg_motor_speed - 1U) * 85U) / 99U;
+  return 27U + (((uint32_t)sg_motor_speed - 1U) * 80U) / 99U;
 }
 
 static uint32_t faqiuji_launcher_period(void)
@@ -131,15 +131,6 @@ void faqiuji_launcher_stop(void)
   sg_state = FAQIUJI_LAUNCH_IDLE;
 }
 
-void faqiuji_launcher_cancel_before_dct(void)
-{
-  taskENTER_CRITICAL();
-  if (sg_start_request != 0U || sg_state == FAQIUJI_LAUNCH_MOTOR_BEFORE_DCT) {
-    faqiuji_launcher_stop();
-  }
-  taskEXIT_CRITICAL();
-}
-
 uint8_t faqiuji_launcher_is_running(void)
 {
   return (sg_start_request != 0U || sg_state != FAQIUJI_LAUNCH_IDLE) ? 1U : 0U;
@@ -160,8 +151,7 @@ void faqiuji_launcher_task(void *argument)
       faqiuji_protocol_debug_string("LAUNCHER speed=%u", sg_motor_speed);
       faqiuji_protocol_debug_string("LAUNCHER faqiuji_launcher_motor_start");
       taskENTER_CRITICAL();
-      if (sg_start_request == 0U || sg_stop_request != 0U || faqiuji_ota_busy() ||
-          HAL_GPIO_ReadPin(GPIOA, LEIDA_IN_O) == GPIO_PIN_SET) {
+      if (sg_start_request == 0U || sg_stop_request != 0U || faqiuji_ota_busy()) {
         sg_start_request = 0U;
         taskEXIT_CRITICAL();
         continue;
@@ -176,10 +166,6 @@ void faqiuji_launcher_task(void *argument)
       while (sg_state == FAQIUJI_LAUNCH_MOTOR_BEFORE_DCT &&
              (TickType_t)(xTaskGetTickCount() - pre_dct_start) <
                  pdMS_TO_TICKS(FAQIUJI_MOTOR_BEFORE_DCT_MS)) {
-        if (HAL_GPIO_ReadPin(GPIOA, LEIDA_IN_O) == GPIO_PIN_SET) {
-          faqiuji_launcher_cancel_before_dct();
-          break;
-        }
         vTaskDelay(pdMS_TO_TICKS(FAQIUJI_PRE_DCT_POLL_MS));
       }
       taskENTER_CRITICAL();
@@ -189,8 +175,7 @@ void faqiuji_launcher_task(void *argument)
         continue;
       }
       if (sg_stop_request != 0U || faqiuji_ota_busy() ||
-          faqiuji_device_can_fire() == 0U ||
-          HAL_GPIO_ReadPin(GPIOA, LEIDA_IN_O) == GPIO_PIN_SET) {
+          faqiuji_device_can_fire() == 0U) {
         faqiuji_launcher_stop();
         taskEXIT_CRITICAL();
         continue;

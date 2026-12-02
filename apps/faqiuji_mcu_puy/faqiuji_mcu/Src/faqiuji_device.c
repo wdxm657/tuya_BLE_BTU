@@ -13,8 +13,8 @@
 #define FAQIUJI_BATTERY_DIVIDER_RATIO      2.5f
 #define FAQIUJI_BATTERY_LOW_PERCENT        20U
 #define FAQIUJI_BATTERY_FULL_PERCENT       100U
-#define FAQIUJI_BATTERY_CHARGE_STEP_MS     5000UL
-#define FAQIUJI_BATTERY_DISCHARGE_STEP_MS  30000UL
+#define FAQIUJI_BATTERY_CHARGE_STEP_MS     90000UL
+#define FAQIUJI_BATTERY_DISCHARGE_STEP_MS  120000UL
 
 typedef enum {
   FAQIUJI_POWER_DISCHARGING,
@@ -373,9 +373,9 @@ static void faqiuji_device_update_distance_leds(void)
   GPIO_PinState high = GPIO_PIN_SET;
 
   if (sg_enabled != 0U) {
-    if (sg_motor_speed <= 33U) {
+    if (sg_motor_speed <= 26U) {
       low = GPIO_PIN_RESET;
-    } else if (sg_motor_speed <= 66U) {
+    } else if (sg_motor_speed <= 55U) {
       middle = GPIO_PIN_RESET;
     } else {
       high = GPIO_PIN_RESET;
@@ -419,7 +419,6 @@ void faqiuji_device_sensor_task(void *argument)
     radar = (HAL_GPIO_ReadPin(GPIOA, LEIDA_IN_O) == GPIO_PIN_SET) ? 1U : 0U;
     if (radar != 0U) {
       sg_ball_trigger = 0U;
-      faqiuji_launcher_cancel_before_dct();
     }
     if (sg_ie_enabled == 0U) {
       ir_sampled_this_active = 0U;
