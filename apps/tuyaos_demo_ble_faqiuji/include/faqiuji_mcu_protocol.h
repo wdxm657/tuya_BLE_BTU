@@ -46,6 +46,14 @@ typedef enum {
     FAQIUJI_MCU_EVENT_COUNT = 0x09,
 } FAQIUJI_MCU_EVENT_TYPE_E;
 
+typedef enum {
+    FAQIUJI_MCU_WORK_RUNNING = 0x00,
+    FAQIUJI_MCU_WORK_STANDBY = 0x01,
+    FAQIUJI_MCU_WORK_CHARGING = 0x02,
+    FAQIUJI_MCU_WORK_CHARGE_DONE = 0x03,
+    FAQIUJI_MCU_WORK_STOPPED = 0x04,
+} FAQIUJI_MCU_WORK_STATE_E;
+
 typedef struct {
     UINT8_T cmd;
     UINT8_T seq;
@@ -64,8 +72,6 @@ OPERATE_RET faqiuji_mcu_send_wait_response(UINT8_T cmd,
                                            UINT8_T len,
                                            FAQIUJI_MCU_FRAME_T *response,
                                            UINT32_T timeout_ms);
-OPERATE_RET faqiuji_mcu_ping(VOID_T);
-OPERATE_RET faqiuji_mcu_ping_periodic(VOID_T);
 OPERATE_RET faqiuji_mcu_config_set(UINT8_T mode, UINT16_T max_count,
                                     UINT16_T standby_min);
 OPERATE_RET faqiuji_mcu_control_set(BOOL_T enabled);
@@ -74,7 +80,6 @@ OPERATE_RET faqiuji_mcu_config_sync(BOOL_T enabled, UINT8_T mode,
                                     UINT16_T standby_min,
                                     UINT8_T motor_speed);
 OPERATE_RET faqiuji_mcu_duty_set(UINT8_T motor_speed);
-BOOL_T faqiuji_mcu_is_ping_ok(VOID_T);
 
 #ifdef __cplusplus
 }

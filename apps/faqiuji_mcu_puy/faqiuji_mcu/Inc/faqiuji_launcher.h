@@ -24,6 +24,7 @@ HAL_StatusTypeDef faqiuji_launcher_init(void);
 uint8_t faqiuji_launcher_start(void);
 void faqiuji_launcher_set_motor_speed(uint8_t motor_speed);
 void faqiuji_launcher_stop(void);
+void faqiuji_launcher_cancel_before_dct(void);
 void faqiuji_launcher_task(void *argument);
 uint8_t faqiuji_launcher_is_running(void);
 FAQIUJI_LAUNCH_STATE_E faqiuji_launcher_state(void);

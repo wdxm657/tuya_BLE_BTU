@@ -1,4 +1,5 @@
 #include "faqiuji_launcher.h"
+#include "faqiuji_device.h"
 #include "faqiuji_protocol.h"
 #include "faqiuji_ota.h"
 #include "gpio_config.h"
@@ -7,6 +8,7 @@
 
 #define FAQIUJI_PWM_FREQUENCY_HZ             200UL
 #define FAQIUJI_MOTOR_BEFORE_DCT_MS          4000U
+#define FAQIUJI_PRE_DCT_POLL_MS                10U
 #define FAQIUJI_DCT_ACTIVE_MS                 800U
 #define FAQIUJI_MOTOR_AFTER_DCT_MS           1000U
 
@@ -86,7 +88,9 @@ HAL_StatusTypeDef faqiuji_launcher_init(void)
 uint8_t faqiuji_launcher_start(void)
 {
   taskENTER_CRITICAL();
-  if (faqiuji_ota_busy() || sg_state != FAQIUJI_LAUNCH_IDLE ||
+  if (faqiuji_ota_busy() ||
+      HAL_GPIO_ReadPin(GPIOA, LEIDA_IN_O) == GPIO_PIN_SET ||
+      sg_state != FAQIUJI_LAUNCH_IDLE ||
       sg_start_request != 0U) {
     taskEXIT_CRITICAL();
     return 0U;
@@ -127,9 +131,18 @@ void faqiuji_launcher_stop(void)
   sg_state = FAQIUJI_LAUNCH_IDLE;
 }
 
+void faqiuji_launcher_cancel_before_dct(void)
+{
+  taskENTER_CRITICAL();
+  if (sg_start_request != 0U || sg_state == FAQIUJI_LAUNCH_MOTOR_BEFORE_DCT) {
+    faqiuji_launcher_stop();
+  }
+  taskEXIT_CRITICAL();
+}
+
 uint8_t faqiuji_launcher_is_running(void)
 {
-  return (sg_state != FAQIUJI_LAUNCH_IDLE || sg_start_request != 0U) ? 1U : 0U;
+  return (sg_start_request != 0U || sg_state != FAQIUJI_LAUNCH_IDLE) ? 1U : 0U;
 }
 
 FAQIUJI_LAUNCH_STATE_E faqiuji_launcher_state(void)
@@ -143,25 +156,43 @@ void faqiuji_launcher_task(void *argument)
 
   for (;;) {
     if (sg_start_request != 0U) {
+      TickType_t pre_dct_start;
       faqiuji_protocol_debug_string("LAUNCHER speed=%u", sg_motor_speed);
       faqiuji_protocol_debug_string("LAUNCHER faqiuji_launcher_motor_start");
       taskENTER_CRITICAL();
-      if (sg_stop_request != 0U || faqiuji_ota_busy()) {
+      if (sg_start_request == 0U || sg_stop_request != 0U || faqiuji_ota_busy() ||
+          HAL_GPIO_ReadPin(GPIOA, LEIDA_IN_O) == GPIO_PIN_SET) {
         sg_start_request = 0U;
         taskEXIT_CRITICAL();
         continue;
       }
-      sg_start_request = 0U;
       sg_state = FAQIUJI_LAUNCH_MOTOR_BEFORE_DCT;
+      sg_start_request = 0U;
       faqiuji_launcher_motor_start();
+      pre_dct_start = xTaskGetTickCount();
       taskEXIT_CRITICAL();
       faqiuji_protocol_debug_string("PWM motor duty=%lu%%",
                                     (unsigned long)faqiuji_launcher_duty());
-      vTaskDelay(pdMS_TO_TICKS(FAQIUJI_MOTOR_BEFORE_DCT_MS));
+      while (sg_state == FAQIUJI_LAUNCH_MOTOR_BEFORE_DCT &&
+             (TickType_t)(xTaskGetTickCount() - pre_dct_start) <
+                 pdMS_TO_TICKS(FAQIUJI_MOTOR_BEFORE_DCT_MS)) {
+        if (HAL_GPIO_ReadPin(GPIOA, LEIDA_IN_O) == GPIO_PIN_SET) {
+          faqiuji_launcher_cancel_before_dct();
+          break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(FAQIUJI_PRE_DCT_POLL_MS));
+      }
       taskENTER_CRITICAL();
-      if (sg_stop_request != 0U || faqiuji_ota_busy()) {
+      /* A canceled cycle must not consume a newly queued launch. */
+      if (sg_state != FAQIUJI_LAUNCH_MOTOR_BEFORE_DCT) {
         taskEXIT_CRITICAL();
+        continue;
+      }
+      if (sg_stop_request != 0U || faqiuji_ota_busy() ||
+          faqiuji_device_can_fire() == 0U ||
+          HAL_GPIO_ReadPin(GPIOA, LEIDA_IN_O) == GPIO_PIN_SET) {
         faqiuji_launcher_stop();
+        taskEXIT_CRITICAL();
         continue;
       }
 
@@ -169,15 +200,26 @@ void faqiuji_launcher_task(void *argument)
       HAL_GPIO_WritePin(GPIOC, DCT_CON, GPIO_PIN_SET);
       taskEXIT_CRITICAL();
       vTaskDelay(pdMS_TO_TICKS(FAQIUJI_DCT_ACTIVE_MS));
+      taskENTER_CRITICAL();
+      if (sg_state != FAQIUJI_LAUNCH_DCT_ACTIVE || sg_stop_request != 0U) {
+        taskEXIT_CRITICAL();
+        continue;
+      }
       HAL_GPIO_WritePin(GPIOC, DCT_CON, GPIO_PIN_RESET);
-      if (sg_stop_request != 0U) {
+      if (faqiuji_device_on_launch_completed() != 0U) {
         faqiuji_launcher_stop();
+        taskEXIT_CRITICAL();
         continue;
       }
 
       sg_state = FAQIUJI_LAUNCH_MOTOR_AFTER_DCT;
+      taskEXIT_CRITICAL();
       vTaskDelay(pdMS_TO_TICKS(FAQIUJI_MOTOR_AFTER_DCT_MS));
-      faqiuji_launcher_stop();
+      taskENTER_CRITICAL();
+      if (sg_state == FAQIUJI_LAUNCH_MOTOR_AFTER_DCT) {
+        faqiuji_launcher_stop();
+      }
+      taskEXIT_CRITICAL();
     } else {
       vTaskDelay(pdMS_TO_TICKS(10U));
     }

@@ -113,7 +113,7 @@ static void APP_GpioInit(void)
 
   HAL_GPIO_WritePin(GPIOA,  LED_LOW  | LED_MIDDLE | LED_HIGH, GPIO_PIN_SET);
   HAL_GPIO_WritePin(GPIOA, MOTOR_PWM | IE_PWM | IR_CON, GPIO_PIN_RESET);
-  HAL_GPIO_WritePin(GPIOB,  LED_G , GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB,  LED_G , GPIO_PIN_SET);
   HAL_GPIO_WritePin(GPIOB,  LED_R , GPIO_PIN_SET);
   HAL_GPIO_WritePin(GPIOB, CHARGE_EN ,GPIO_PIN_SET);
   HAL_GPIO_WritePin(GPIOC, DCT_CON, GPIO_PIN_RESET);
@@ -122,9 +122,6 @@ static void APP_GpioInit(void)
   gpio.Pull = GPIO_PULLUP;
   gpio.Pin = KEY;
   HAL_GPIO_Init(GPIOC, &gpio);
-  gpio.Pull = GPIO_PULLUP;
-  gpio.Pin = CHARGE_STATE;
-  HAL_GPIO_Init(GPIOB, &gpio);
   gpio.Pin = USB_DET;
   HAL_GPIO_Init(GPIOF, &gpio);
   gpio.Pull = GPIO_PULLUP;

@@ -73,7 +73,6 @@ STATIC BLE_LED_MODE_E s_ble_led_mode;
 STATIC BOOL_T s_ble_led_on;
 
 /* DP定时上报（向APP周期性通知） */
-STATIC TIMER_ID s_dp_report_timer_id = NULL;
 
 /* 设备状态DP定时上报（向APP周期性通知 work_state） */
 STATIC TIMER_ID s_work_state_report_timer_id = NULL;
@@ -124,20 +123,6 @@ STATIC TUYA_BLE_BULKDATA_CB_T tuya_ble_bulkdata_cb = {0};
 /***********************************************************************
  ********************* DP 定时上报 **************************************
  **********************************************************************/
-
-/* DP定时上报：读取缓存值，仅上报有变更的DP */
-STATIC VOID_T dp_report_timeout_handler(TIMER_ID timer_id, VOID_T *arg)
-{
-    STATIC UINT8_T ping_tick = 0U;
-    (VOID_T)timer_id;
-    (VOID_T)arg;
-
-    if (++ping_tick >= 2U) {
-        // TAL_PR_INFO("PING MCU");
-        ping_tick = 0U;
-        // (VOID_T)faqiuji_mcu_ping_periodic();
-    }
-}
 
 STATIC VOID_T faqiuji_ble_led_write(VOID_T)
 {
@@ -465,10 +450,6 @@ OPERATE_RET tuya_init_last(VOID_T)
 #endif
 
     tal_ble_advertising_start(&tal_adv_param);
-
-    /* ---- DP 定时上报定时器 ---- */
-    tal_sw_timer_create(dp_report_timeout_handler, NULL, &s_dp_report_timer_id);
-    tal_sw_timer_start(s_dp_report_timer_id, 1000, TAL_TIMER_CYCLE);
 
 #if defined(TUYA_SDK_TEST) && (TUYA_SDK_TEST == 1)
     // if (tal_oled_init() == OPRT_OK) {

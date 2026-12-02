@@ -654,9 +654,10 @@ STATIC OPERATE_RET faqiuji_audio_play_begin(UINT8_T file_id,
         TAL_PR_INFO("AUDIO PLAY: factory file=%d size=%u", file_id, sg_play_size);
     } else {
         ret = faqiuji_ext_flash_audio_read(file_id, 0, header, sizeof(header));
+        if (ret != OPRT_OK) return ret;
         TAL_PR_INFO("AUDIO PLAY: user header read ret=%d magic=0x%08x size=%u",
                     ret, get_u32(header), get_u32(&header[4]));
-        if (ret != OPRT_OK || get_u32(header) != AUDIO_MAGIC ||
+        if (get_u32(header) != AUDIO_MAGIC ||
             get_u32(&header[4]) == 0 ||
             get_u32(&header[4]) > FAQIUJI_AUDIO_SLOT_SIZE - AUDIO_HEADER_SIZE) {
             return OPRT_NOT_FOUND;

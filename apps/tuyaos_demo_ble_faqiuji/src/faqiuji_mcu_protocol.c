@@ -9,8 +9,11 @@
 #include "tuya_ble_attach_ota_port.h"
 
 #define FAQIUJI_MCU_PORT TUYA_UART_NUM_0
-#define FAQIUJI_MCU_FRAME_QUEUE_SIZE 4U
+#define FAQIUJI_MCU_FRAME_QUEUE_SIZE 8U
 #define FAQIUJI_KEY_LONG_PRESS_MS 3000UL
+#define FAQIUJI_CONFIG_RETRY_MS 1000UL
+#define FAQIUJI_LOG_QUEUE_SIZE 8U
+#define FAQIUJI_LOG_REPORT_INTERVAL_MS 100UL
 
 typedef struct {
     UINT8_T state;
@@ -28,9 +31,15 @@ STATIC FAQIUJI_MCU_FRAME_T sg_frame_queue[FAQIUJI_MCU_FRAME_QUEUE_SIZE];
 STATIC volatile UINT8_T sg_frame_queue_read = 0;
 STATIC volatile UINT8_T sg_frame_queue_write = 0;
 STATIC volatile UINT8_T sg_frame_queue_count = 0;
-STATIC volatile BOOL_T sg_mcu_heartbeat = FALSE;
-STATIC UINT8_T sg_mcu_ping_age = 0U;
-STATIC BOOL_T sg_mcu_sync_pending = FALSE;
+STATIC BOOL_T sg_mcu_sync_pending;
+STATIC volatile BOOL_T sg_config_waiting;
+STATIC volatile BOOL_T sg_config_acked;
+STATIC volatile UINT8_T sg_config_seq;
+STATIC UINT32_T sg_config_last_send_ms;
+STATIC CHAR_T sg_logs[FAQIUJI_LOG_QUEUE_SIZE][FAQIUJI_MCU_MAX_PAYLOAD + 1U];
+STATIC UINT8_T sg_log_head;
+STATIC UINT8_T sg_log_count;
+STATIC UINT32_T sg_log_last_report_ms;
 STATIC BOOL_T sg_key_pressed = FALSE;
 STATIC UINT32_T sg_key_press_ms;
 STATIC BOOL_T sg_factory_reset_pending = FALSE;
@@ -39,6 +48,45 @@ STATIC volatile FAQIUJI_MCU_FRAME_T sg_response_frame;
 STATIC volatile BOOL_T sg_response_waiting;
 STATIC volatile UINT8_T sg_response_cmd;
 STATIC volatile UINT8_T sg_response_seq;
+
+STATIC VOID_T faqiuji_mcu_queue_log(CONST CHAR_T *text, UINT8_T len)
+{
+    STATIC CONST CHAR_T *CONST prefixes[] = {
+        "CMD CONFIG_SET ", "CMD CONFIG_SYNC ", "LAUNCH DCT done ", "LAUNCH STANDBY "
+    };
+    UINT8_T i;
+    UINT8_T tail;
+
+    for (i = 0U; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+        UINT_T prefix_len = strlen(prefixes[i]);
+        if (len >= prefix_len && memcmp(text, prefixes[i], prefix_len) == 0) {
+            break;
+        }
+    }
+    if (i == sizeof(prefixes) / sizeof(prefixes[0])) {
+        return;
+    }
+    if (sg_log_count == FAQIUJI_LOG_QUEUE_SIZE) {
+        sg_log_head = (sg_log_head + 1U) % FAQIUJI_LOG_QUEUE_SIZE;
+        sg_log_count--;
+    }
+    tail = (sg_log_head + sg_log_count) % FAQIUJI_LOG_QUEUE_SIZE;
+    memcpy(sg_logs[tail], text, len + 1U);
+    sg_log_count++;
+}
+
+STATIC VOID_T faqiuji_mcu_report_log(UINT32_T now)
+{
+    if (sg_log_count == 0U || tuya_ble_connect_status_get() != BONDING_CONN ||
+        now - sg_log_last_report_ms < FAQIUJI_LOG_REPORT_INTERVAL_MS) {
+        return;
+    }
+    sg_log_last_report_ms = now;
+    if (app_dp_report_log(sg_logs[sg_log_head]) == OPRT_OK) {
+        sg_log_head = (sg_log_head + 1U) % FAQIUJI_LOG_QUEUE_SIZE;
+        sg_log_count--;
+    }
+}
 
 STATIC VOID_T faqiuji_mcu_key_event(UINT8_T pressed)
 {
@@ -76,29 +124,11 @@ STATIC VOID_T faqiuji_mcu_frame_cb(CONST FAQIUJI_MCU_FRAME_T *frame)
         return;
     }
 
-    if (frame->cmd == (FAQIUJI_MCU_CMD_PING |
-                       FAQIUJI_MCU_RESPONSE_FLAG)) {
-        BOOL_T was_heartbeat = sg_mcu_heartbeat;
-        sg_mcu_heartbeat = (frame->len == 1U &&
-                            frame->payload[0] == 0U);
-        sg_mcu_ping_age = 0U;
-        // TAL_PR_INFO("MCU PING response: heartbeat=%u status=%u",
-        //             sg_mcu_heartbeat,
-        //             frame->len ? frame->payload[0] : 0xFFU);
-        if (!was_heartbeat && sg_mcu_heartbeat) {
-            sg_mcu_sync_pending = TRUE;
-        }
-        return;
-    }
-
     if (frame->cmd == FAQIUJI_MCU_CMD_DEBUG_STRING) {
         memcpy(debug_text, frame->payload, frame->len);
         debug_text[frame->len] = '\0';
         TAL_PR_INFO("MCU DEBUG: %s", debug_text);
-        // if (frame->len != 0U) {
-        //     (VOID_T)app_dp_report(DP_ID_LOG_UPLOAD,
-        //                          (UINT8_T *)debug_text, frame->len);
-        // }
+        faqiuji_mcu_queue_log(debug_text, frame->len);
         return;
     }
     // TAL_PR_INFO("MCU FRAME: cmd=0x%02x seq=%u len=%u",
@@ -167,15 +197,13 @@ STATIC VOID_T faqiuji_mcu_frame_cb(CONST FAQIUJI_MCU_FRAME_T *frame)
         case FAQIUJI_MCU_EVENT_WORK:
             work_state = value;
             TAL_PR_INFO("MCU WORK STATE: %d", work_state);
-            if (work_state == 4U) {
-                UINT8_T s_work_state = 1;
-                UINT8_T switch_state = 0U;
-                (VOID_T)app_dp_report(DP_ID_WORK_STATE, &s_work_state, 1U);
-                (VOID_T)app_dp_report(DP_ID_SWITCH, &switch_state, 1U);
+            if (work_state <= FAQIUJI_MCU_WORK_STOPPED) {
                 app_dp_set_work_state(work_state);
-            } else if (work_state <= 3U) {
                 (VOID_T)app_dp_report(DP_ID_WORK_STATE, &work_state, 1U);
-                app_dp_set_work_state(work_state);
+                if (work_state == FAQIUJI_MCU_WORK_STOPPED && !sg_mcu_sync_pending) {
+                    UINT8_T switch_state = 0U;
+                    (VOID_T)app_dp_report(DP_ID_SWITCH, &switch_state, 1U);
+                }
             } else {
                 TAL_PR_WARN("MCU WORK STATE invalid: %u", work_state);
             }
@@ -199,9 +227,12 @@ OPERATE_RET faqiuji_mcu_protocol_init(VOID_T)
     sg_frame_queue_read = 0U;
     sg_frame_queue_write = 0U;
     sg_frame_queue_count = 0U;
-    sg_mcu_heartbeat = FALSE;
-    sg_mcu_ping_age = 0U;
-    sg_mcu_sync_pending = FALSE;
+    sg_mcu_sync_pending = TRUE;
+    sg_config_waiting = FALSE;
+    sg_config_acked = FALSE;
+    sg_log_head = 0U;
+    sg_log_count = 0U;
+    sg_log_last_report_ms = 0U;
     sg_key_pressed = FALSE;
     sg_key_press_ms = 0U;
     sg_factory_reset_pending = FALSE;
@@ -252,6 +283,15 @@ STATIC VOID_T faqiuji_mcu_frame_done(UINT8_T crc_l, UINT8_T crc_h)
                    sg_mcu.payload, sg_mcu.len);
             sg_response_valid = TRUE;
         }
+        /* Keep boot CONFIG_SYNC ACKs even when the event queue is full. */
+        if (sg_mcu.cmd == (FAQIUJI_MCU_CMD_CONFIG_SYNC | FAQIUJI_MCU_RESPONSE_FLAG)) {
+            if (sg_config_waiting && sg_mcu.seq == sg_config_seq &&
+                sg_mcu.len == 1U && sg_mcu.payload[0] == 0U) {
+                sg_config_acked = TRUE;
+            }
+            faqiuji_mcu_reset_parser();
+            return;
+        }
         if (sg_frame_queue_count < FAQIUJI_MCU_FRAME_QUEUE_SIZE) {
             FAQIUJI_MCU_FRAME_T *frame =
                 &sg_frame_queue[sg_frame_queue_write];
@@ -274,6 +314,7 @@ STATIC VOID_T faqiuji_mcu_frame_done(UINT8_T crc_l, UINT8_T crc_h)
 VOID_T faqiuji_mcu_protocol_process(VOID_T)
 {
     FAQIUJI_MCU_FRAME_T frame;
+    UINT32_T now;
 
 #if defined(TUYA_BLE_FEATURE_ATTACH_OTA_ENABLE) && (TUYA_BLE_FEATURE_ATTACH_OTA_ENABLE == 1)
     tuya_ble_attach_ota_port_process();
@@ -293,7 +334,6 @@ VOID_T faqiuji_mcu_protocol_process(VOID_T)
         tuya_ble_status_t unbind_ret;
 
         sg_factory_reset_pending = FALSE;
-        sg_mcu_sync_pending = FALSE;
         sg_key_pressed = FALSE;
         TAL_PR_INFO("MCU KEY: long press release -> factory reset/pairing");
         reset_ret = app_dp_reset_to_defaults();
@@ -309,17 +349,18 @@ VOID_T faqiuji_mcu_protocol_process(VOID_T)
         return;
     }
 
-    /*
-     * Do not transmit CONFIG_SET/CONTROL_SET from inside the PING response
-     * callback. Complete the current RX queue first, then start a new
-     * protocol transaction from the main loop.
-     */
+    now = tkl_system_get_millisecond();
     if (sg_mcu_sync_pending) {
-        sg_mcu_sync_pending = FALSE;
-        if (sg_mcu_heartbeat) {
+        if (sg_config_acked) {
+            sg_config_waiting = FALSE;
+            sg_mcu_sync_pending = FALSE;
+            TAL_PR_INFO("MCU boot CONFIG_SYNC acknowledged");
+        } else if (!sg_config_waiting ||
+                   now - sg_config_last_send_ms >= FAQIUJI_CONFIG_RETRY_MS) {
             (VOID_T)app_dp_sync_to_mcu();
         }
     }
+    faqiuji_mcu_report_log(now);
 }
 
 VOID_T faqiuji_mcu_protocol_input(CONST UINT8_T *data, UINT16_T len)
@@ -440,19 +481,6 @@ OPERATE_RET faqiuji_mcu_send_wait_response(UINT8_T cmd,
     return OPRT_TIMEOUT;
 }
 
-OPERATE_RET faqiuji_mcu_ping(VOID_T) { return faqiuji_mcu_send(FAQIUJI_MCU_CMD_PING, NULL, 0); }
-
-OPERATE_RET faqiuji_mcu_ping_periodic(VOID_T)
-{
-    if (sg_mcu_ping_age < 2U) {
-        sg_mcu_ping_age++;
-    }
-    if (sg_mcu_ping_age >= 2U) {
-        sg_mcu_heartbeat = FALSE;
-    }
-    return faqiuji_mcu_ping();
-}
-
 OPERATE_RET faqiuji_mcu_config_set(UINT8_T mode, UINT16_T max_count,
                                    UINT16_T standby_min)
 {
@@ -489,6 +517,15 @@ OPERATE_RET faqiuji_mcu_config_sync(BOOL_T enabled, UINT8_T mode,
     if (motor_speed < 1U || motor_speed > 100U) {
         return OPRT_INVALID_PARM;
     }
+    if (sg_mcu_sync_pending) {
+        sg_config_waiting = FALSE;
+        sg_config_acked = FALSE;
+        sg_config_seq = ++sg_mcu_seq;
+        sg_config_last_send_ms = tkl_system_get_millisecond();
+        sg_config_waiting = TRUE;
+        return faqiuji_mcu_send_frame(FAQIUJI_MCU_CMD_CONFIG_SYNC, sg_config_seq,
+                                     payload, sizeof(payload));
+    }
     return faqiuji_mcu_send(FAQIUJI_MCU_CMD_CONFIG_SYNC, payload,
                             sizeof(payload));
 }
@@ -499,9 +536,4 @@ OPERATE_RET faqiuji_mcu_duty_set(UINT8_T motor_speed)
         return OPRT_INVALID_PARM;
     }
     return faqiuji_mcu_send(FAQIUJI_MCU_CMD_DUTY_SET, &motor_speed, 1U);
-}
-
-BOOL_T faqiuji_mcu_is_ping_ok(VOID_T)
-{
-    return 1;
 }

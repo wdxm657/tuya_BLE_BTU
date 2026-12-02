@@ -20,6 +20,9 @@ void faqiuji_device_set_config(uint8_t mode, uint16_t max_count,
 void faqiuji_device_set_motor_speed(uint8_t motor_speed);
 void faqiuji_device_set_enabled(uint8_t enabled);
 uint8_t faqiuji_device_is_enabled(void);
+uint8_t faqiuji_device_can_fire(void);
+/* Called after the full DCT pulse; nonzero means stop the motor now. */
+uint8_t faqiuji_device_on_launch_completed(void);
 
 #ifdef __cplusplus
 }

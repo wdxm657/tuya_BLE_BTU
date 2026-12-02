@@ -178,8 +178,7 @@ static void faqiuji_protocol_handle_frame(void)
         }
 
         faqiuji_protocol_debug_string(
-            "CMD CONFIG_SYNC ver=%u en=%u mode=%u max=%u standby=%u speed=%u status=%u",
-            frame->len > 0U ? frame->payload[0] : 0U,
+            "CMD CONFIG_SYNC en=%u mode=%u max=%u st=%u sp=%u rc=%u",
             frame->len > 1U ? frame->payload[1] : 0U,
             frame->len > 2U ? frame->payload[2] : 0U,
             max_count, standby_min,
