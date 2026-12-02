@@ -13,8 +13,15 @@
 #define FAQIUJI_BATTERY_DIVIDER_RATIO      2.5f
 #define FAQIUJI_BATTERY_LOW_PERCENT        20U
 #define FAQIUJI_BATTERY_FULL_PERCENT       100U
+#define FAQIUJI_BATTERY_NOT_FULL_MAX       99U
 #define FAQIUJI_BATTERY_CHARGE_STEP_MS     5000UL
 #define FAQIUJI_BATTERY_DISCHARGE_STEP_MS  30000UL
+
+typedef enum {
+  FAQIUJI_POWER_DISCHARGING,
+  FAQIUJI_POWER_CHARGING,
+  FAQIUJI_POWER_FULL,
+} faqiuji_power_state_t;
 
 /**
  * @brief 18650 电池电压 → 百分比查找表（mV 映射 %）
@@ -55,8 +62,7 @@ static TIM_HandleTypeDef sg_ie_tim;
 static volatile uint8_t sg_enabled = 0U;
 static volatile uint8_t sg_ball_last;
 static uint8_t sg_ir_high_count;
-static volatile uint8_t sg_usb_last;
-static volatile uint8_t sg_charge_last;
+static volatile faqiuji_power_state_t sg_power_state;
 static volatile uint16_t sg_max_count = 20U;
 static volatile uint16_t sg_count;
 static volatile uint16_t sg_standby_min = 20U;
@@ -64,9 +70,8 @@ static volatile uint8_t sg_motor_speed = 1U;
 static volatile uint8_t sg_battery_percent;
 static uint8_t sg_battery_last = 0xFFU;
 static uint8_t sg_battery_initialized;
-static uint8_t sg_battery_usb_last;
+static faqiuji_power_state_t sg_battery_power_last;
 static uint32_t sg_battery_rate_tick;
-static volatile uint8_t sg_charging;
 static volatile uint8_t sg_ball_trigger;
 static volatile uint8_t sg_radar_last;
 static volatile uint8_t sg_work_state;
@@ -81,6 +86,16 @@ TIM_HandleTypeDef        TimHandle;
 TIM_MasterConfigTypeDef  sMasterConfig;
 
 static void faqiuji_device_set_work_state(uint8_t state);
+
+static faqiuji_power_state_t faqiuji_read_power_state(void)
+{
+  if (HAL_GPIO_ReadPin(GPIOF, USB_DET) != GPIO_PIN_RESET) {
+    return FAQIUJI_POWER_DISCHARGING;
+  }
+  return (HAL_GPIO_ReadPin(GPIOB, CHARGE_STATE) == GPIO_PIN_RESET) ?
+         FAQIUJI_POWER_CHARGING : FAQIUJI_POWER_FULL;
+}
+
 /**
   * @brief  ADC Configuration Function
   * @param  None
@@ -203,13 +218,13 @@ static uint8_t faqiuji_battery_voltage_to_percent(uint16_t voltage_mv)
   return 0U;
 }
 
-static void faqiuji_charge_led_task(uint8_t battery, uint8_t charging)
+static void faqiuji_charge_led_task(uint8_t battery, faqiuji_power_state_t state)
 {
   static uint8_t blink;
-  if (charging != 0U) {
+  if (state == FAQIUJI_POWER_CHARGING) {
     HAL_GPIO_WritePin(GPIOB, LED_R, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(GPIOB, LED_G, GPIO_PIN_SET);
-  } else if (battery >= FAQIUJI_BATTERY_FULL_PERCENT || (HAL_GPIO_ReadPin(GPIOB, CHARGE_STATE) == GPIO_PIN_RESET)) {
+  } else if (battery >= FAQIUJI_BATTERY_FULL_PERCENT) {
     HAL_GPIO_WritePin(GPIOB, LED_R, GPIO_PIN_SET);
     HAL_GPIO_WritePin(GPIOB, LED_G, GPIO_PIN_RESET);
   } else if (battery <= FAQIUJI_BATTERY_LOW_PERCENT) {
@@ -271,11 +286,9 @@ void faqiuji_device_init(void)
   sg_radar_last = (HAL_GPIO_ReadPin(GPIOA, LEIDA_IN_O) == GPIO_PIN_SET) ? 1U : 0U;
   sg_ball_last = 0U;
   sg_ir_high_count = 0U;
-  sg_usb_last = (HAL_GPIO_ReadPin(GPIOF, USB_DET) == GPIO_PIN_RESET) ? 1U : 0U;
-  sg_charge_last = (HAL_GPIO_ReadPin(GPIOB, CHARGE_STATE) == GPIO_PIN_RESET) ? 1U : 0U;
-  sg_charging = sg_charge_last;
+  sg_power_state = faqiuji_read_power_state();
   sg_battery_initialized = 0U;
-  sg_battery_usb_last = sg_usb_last;
+  sg_battery_power_last = sg_power_state;
   sg_battery_rate_tick = HAL_GetTick();
 
   {
@@ -413,24 +426,19 @@ void faqiuji_device_sensor_task(void *argument)
     }
 
     if ((uint32_t)(now - last_sensor_poll) >= 20U) {
+      faqiuji_power_state_t previous = sg_power_state;
+      faqiuji_power_state_t state = faqiuji_read_power_state();
       last_sensor_poll = now;
-      usb = (HAL_GPIO_ReadPin(GPIOF, USB_DET) == GPIO_PIN_RESET) ? 1U : 0U;
-      charging = usb \
-                 && (HAL_GPIO_ReadPin(GPIOB, CHARGE_STATE) == GPIO_PIN_RESET) ? 1U : 0U
-                 ;
+      sg_power_state = state;
+      usb = (state != FAQIUJI_POWER_DISCHARGING) ? 1U : 0U;
+      charging = (state == FAQIUJI_POWER_CHARGING) ? 1U : 0U;
       radar = (HAL_GPIO_ReadPin(GPIOA, LEIDA_IN_O) == GPIO_PIN_SET) ?
               1U : 0U;
-      // faqiuji_protocol_debug_string("%d  %d", usb, charging);
-      // data[0] = charging;
-      // faqiuji_protocol_status_event(FAQIUJI_EVENT_CHARGE, data, 1U);
-      if (usb != sg_usb_last) {
-        sg_usb_last = usb;
+      if (usb != (previous != FAQIUJI_POWER_DISCHARGING)) {
         data[0] = usb;
         faqiuji_protocol_status_event(FAQIUJI_EVENT_USB, data, 1U);
       }
-      if (charging != sg_charge_last) {
-        sg_charge_last = charging;
-        sg_charging = charging;
+      if (charging != (previous == FAQIUJI_POWER_CHARGING)) {
         data[0] = charging;
         faqiuji_protocol_status_event(FAQIUJI_EVENT_CHARGE, data, 1U);
       }
@@ -450,76 +458,73 @@ void faqiuji_device_sensor_task(void *argument)
 
 void faqiuji_device_power_task(void *argument)
 {
-  uint16_t battery_mv;
-  uint8_t measured_percent;
-  uint8_t battery;
-  uint8_t data[1];
   uint32_t last_sample = 0U;
-  uint32_t now;
   (void)argument;
 
   for (;;) {
-    now = HAL_GetTick();
-    if ((uint32_t)(now - last_sample) >= 1000U) {
+    uint32_t now = HAL_GetTick();
+    faqiuji_power_state_t state = sg_power_state;
+    if (state != sg_battery_power_last ||
+        (uint32_t)(now - last_sample) >= 1000U) {
+      uint16_t battery_mv = 0U;
+      uint8_t battery = sg_battery_percent;
       last_sample = now;
-      battery_mv = faqiuji_adc_read_battery_mv();
-      if (battery_mv == 0U) {
-        faqiuji_charge_led_task((uint8_t)sg_battery_percent, sg_charging);
-        vTaskDelay(pdMS_TO_TICKS(20U));
-        continue;
+      if (state != FAQIUJI_POWER_FULL) {
+        battery_mv = faqiuji_adc_read_battery_mv();
+        state = sg_power_state;
+        now = HAL_GetTick();
       }
-      measured_percent = faqiuji_battery_voltage_to_percent(battery_mv);
-      // faqiuji_protocol_debug_string("raw mv %d charging %d usbdet %d per %d", battery_mv, sg_charging, sg_usb_last, measured_percent);
-
-      if (sg_battery_initialized == 0U) {
-        battery = measured_percent;
-        sg_battery_initialized = 1U;
+      if (state != sg_battery_power_last) {
+        sg_battery_power_last = state;
         sg_battery_rate_tick = now;
+      }
+
+      if (state == FAQIUJI_POWER_FULL) {
+        battery = FAQIUJI_BATTERY_FULL_PERCENT;
+        sg_battery_initialized = 1U;
       } else {
-        battery = (uint8_t)sg_battery_percent;
-        if (sg_battery_usb_last != sg_usb_last) {
-          sg_battery_usb_last = sg_usb_last;
+        if (state == FAQIUJI_POWER_CHARGING &&
+            battery > FAQIUJI_BATTERY_NOT_FULL_MAX) {
+          battery = FAQIUJI_BATTERY_NOT_FULL_MAX;
+        }
+        if (battery_mv == 0U) {
           sg_battery_rate_tick = now;
-        }
-
-        if (sg_usb_last != 0U) {
-          if (measured_percent > battery &&
-              (uint32_t)(now - sg_battery_rate_tick) >=
-              FAQIUJI_BATTERY_CHARGE_STEP_MS) {
-            uint32_t steps = (uint32_t)(now - sg_battery_rate_tick) /
-                             FAQIUJI_BATTERY_CHARGE_STEP_MS;
-            uint32_t target = (uint32_t)battery + steps;
-            battery = (target > measured_percent) ?
-                      measured_percent : (uint8_t)target;
-            sg_battery_rate_tick += steps *
-                                    FAQIUJI_BATTERY_CHARGE_STEP_MS;
+        } else {
+          uint8_t measured = faqiuji_battery_voltage_to_percent(battery_mv);
+          uint32_t interval = (state == FAQIUJI_POWER_CHARGING) ?
+                              FAQIUJI_BATTERY_CHARGE_STEP_MS :
+                              FAQIUJI_BATTERY_DISCHARGE_STEP_MS;
+          /* Only the charger can establish 100%; discharge may retain it. */
+          if ((state == FAQIUJI_POWER_CHARGING || sg_battery_initialized == 0U) &&
+              measured > FAQIUJI_BATTERY_NOT_FULL_MAX) {
+            measured = FAQIUJI_BATTERY_NOT_FULL_MAX;
           }
-        } else if (measured_percent < battery &&
-                   (uint32_t)(now - sg_battery_rate_tick) >=
-                   FAQIUJI_BATTERY_DISCHARGE_STEP_MS) {
-          uint32_t steps = (uint32_t)(now - sg_battery_rate_tick) /
-                           FAQIUJI_BATTERY_DISCHARGE_STEP_MS;
-          battery = (steps >= battery ||
-                     (uint32_t)battery - steps < measured_percent) ?
-                    measured_percent : (uint8_t)(battery - steps);
-          sg_battery_rate_tick += steps *
-                                 FAQIUJI_BATTERY_DISCHARGE_STEP_MS;
+          if (sg_battery_initialized == 0U) {
+            battery = measured;
+            sg_battery_initialized = 1U;
+            sg_battery_rate_tick = now;
+          } else if ((state == FAQIUJI_POWER_CHARGING && measured > battery) ||
+                     (state == FAQIUJI_POWER_DISCHARGING && measured < battery)) {
+            if ((uint32_t)(now - sg_battery_rate_tick) >= interval) {
+              if (state == FAQIUJI_POWER_CHARGING) {
+                ++battery;
+              } else {
+                --battery;
+              }
+              sg_battery_rate_tick = now;
+            }
+          } else {
+            sg_battery_rate_tick = now;
+          }
         }
       }
 
-      if (HAL_GPIO_ReadPin(GPIOB, CHARGE_STATE) == GPIO_PIN_RESET)
-      {
-        sg_battery_percent = 100;
-      }else{
-        sg_battery_percent = battery;
-      }
-      
-      if (sg_battery_last != battery) {
+      sg_battery_percent = battery;
+      if (sg_battery_initialized != 0U && sg_battery_last != battery) {
         sg_battery_last = battery;
-        data[0] = battery;
-        faqiuji_protocol_status_event(FAQIUJI_EVENT_BATTERY, data, 1U);
+        faqiuji_protocol_status_event(FAQIUJI_EVENT_BATTERY, &battery, 1U);
       }
-      faqiuji_charge_led_task(battery, sg_charging);
+      faqiuji_charge_led_task(battery, state);
     }
     vTaskDelay(pdMS_TO_TICKS(20U));
   }
@@ -567,6 +572,7 @@ void faqiuji_device_control_task(void *argument)
   (void)argument;
 
   for (;;) {
+    faqiuji_power_state_t power_state = sg_power_state;
     if (sg_work_state == FAQIUJI_WORK_STANDBY &&
         (int32_t)(HAL_GetTick() - sg_standby_until) >= 0) {
       sg_count = 0U;
@@ -578,9 +584,9 @@ void faqiuji_device_control_task(void *argument)
 
     if (sg_work_state != FAQIUJI_WORK_STANDBY &&
         sg_work_state != FAQIUJI_WORK_STOPPED) {
-      if (sg_charging != 0U) {
+      if (power_state == FAQIUJI_POWER_CHARGING) {
         faqiuji_device_set_work_state(FAQIUJI_WORK_CHARGING);
-      } else if (sg_battery_percent >= FAQIUJI_BATTERY_FULL_PERCENT) {
+      } else if (power_state == FAQIUJI_POWER_FULL) {
         faqiuji_device_set_work_state(FAQIUJI_WORK_CHARGE_DONE);
       } else if (sg_work_state == FAQIUJI_WORK_CHARGING ||
                  sg_work_state == FAQIUJI_WORK_CHARGE_DONE) {
@@ -588,7 +594,7 @@ void faqiuji_device_control_task(void *argument)
       }
     } else if (sg_work_state == FAQIUJI_WORK_STOPPED &&
                sg_enabled != 0U) {
-      if (sg_charging != 0U) {
+      if (power_state == FAQIUJI_POWER_CHARGING) {
         faqiuji_device_set_work_state(FAQIUJI_WORK_CHARGING);
       } else {
         faqiuji_device_set_work_state(FAQIUJI_WORK_RUNNING);

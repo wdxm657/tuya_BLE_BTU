@@ -6,7 +6,7 @@
 #include "task.h"
 
 #define FAQIUJI_PWM_FREQUENCY_HZ             200UL
-#define FAQIUJI_MOTOR_BEFORE_DCT_MS          5500U
+#define FAQIUJI_MOTOR_BEFORE_DCT_MS          4000U
 #define FAQIUJI_DCT_ACTIVE_MS                 800U
 #define FAQIUJI_MOTOR_AFTER_DCT_MS           1000U
 
@@ -19,11 +19,11 @@ static volatile FAQIUJI_LAUNCH_STATE_E sg_state;
 static uint32_t faqiuji_launcher_duty(void)
 {
   /*
-   * DP 102: speed 1..100 maps continuously to 35..75% duty.
+   * DP 102: speed 1..100 maps continuously to 40..85% duty.
    * 1..33, 34..66 and 67..100 are the low/middle/high ranges,
    * but there are no longer fixed duty values for those ranges.
    */
-  return 35U + (((uint32_t)sg_motor_speed - 1U) * 40U) / 99U;
+  return 40U + (((uint32_t)sg_motor_speed - 1U) * 85U) / 99U;
 }
 
 static uint32_t faqiuji_launcher_period(void)
