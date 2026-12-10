@@ -1,0 +1,4 @@
+Removed Pin From Net: NetName=CH10D_CTRL2 Pin=U5-36
+Removed Pin From Net: NetName=CH10D_CTRL1 Pin=U5-38
+Added Pin To Net: NetName=CH10D_CTRL1 Pin=U5-36
+Added Pin To Net: NetName=CH10D_CTRL2 Pin=U5-38

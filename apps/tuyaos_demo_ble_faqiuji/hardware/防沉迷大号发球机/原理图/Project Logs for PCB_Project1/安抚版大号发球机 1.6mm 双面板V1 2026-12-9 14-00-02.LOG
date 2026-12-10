@@ -1,0 +1,6 @@
+Removed Pin From Net: NetName=I2S_SCLK Pin=U5-2
+Removed Pin From Net: NetName=LINEOUT_L Pin=U5-15
+Removed Pin From Net: NetName=NTC_CON Pin=U5-19
+Added Pin To Net: NetName=NTC_CON Pin=U5-2
+Added Pin To Net: NetName=I2S_SCLK Pin=U5-15
+Added Pin To Net: NetName=LINEOUT_L Pin=U5-19

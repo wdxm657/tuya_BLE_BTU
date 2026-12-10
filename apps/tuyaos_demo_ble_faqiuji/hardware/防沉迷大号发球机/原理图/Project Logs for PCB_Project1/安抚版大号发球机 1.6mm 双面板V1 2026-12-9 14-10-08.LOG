@@ -1,0 +1,4 @@
+Removed Pin From Net: NetName=LINEOUT_L Pin=U5-19
+Removed Pin From Net: NetName=LED_L Pin=U5-46
+Added Pin To Net: NetName=LED_L Pin=U5-19
+Added Pin To Net: NetName=LINEOUT_L Pin=U5-46

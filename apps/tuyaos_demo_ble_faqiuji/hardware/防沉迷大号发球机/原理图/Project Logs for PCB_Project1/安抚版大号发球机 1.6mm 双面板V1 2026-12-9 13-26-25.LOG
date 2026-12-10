@@ -1,0 +1,40 @@
+Removed Pin From Net: NetName=LED_R Pin=LED5-1
+Removed Pin From Net: NetName=LED_G Pin=LED5-3
+Change Component Comment : Designator=LED5 Old Comment=C5221230 New Comment=bl-hb5gk33b-trb
+Change component parameters: Designator = "LED5"; Footprint = "LED-SMD_4P-L3.2-W2.7-P1.40-TL_BL-HB5GK33B-TRB"; UniqueID = "\XHCCWYNY"
+Change component parameters. Clean all parameters for all variants
+Change component parameters (AddParameter): Name = "AddInBom"; Value = "yes"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Color Temperature"; Value = "-"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "ConvertToPcb"; Value = "yes"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Datasheet"; Value = "https://item.szlcsc.com/datasheet/BL-HB5GK33B-TRB/5717933.html"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Diode Configuration"; Value = ""; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "FootprintName"; Value = "LED-SMD_4P-L3.2-W2.7-P1.40-TL_BL-HB5GK33B-TRB"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Forward Current"; Value = "5mA"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Illumination Color"; Value = ""; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "JLCPCB Part Class"; Value = "Extended Part"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Lamp Holder Type"; Value = "-"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "LCSC Part Name"; Value = ""; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Lens Color"; Value = ""; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Luminous Intensity"; Value = ""; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Manufacturer"; Value = ""; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "ManufacturerPart"; Value = "BL-HB5GK33B-TRB"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "ModelId"; Value = "9048ebfe7a0846e2b72f9c6251ef3e7d"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "ModelName"; Value = "LED-SMD_4P-L3.2-W2.7-P1.40-TL_BL-HB5GK33B-TRB"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "ModelTransform"; Value = "126.063,106.299,0,0,0,0,0,0,0"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Mounting Style"; Value = ""; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Operating Temperature"; Value = ""; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Peak Wavelength"; Value = ""; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Power(Watts)"; Value = "70mW"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Supplier"; Value = "LCSC"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Supplier Footprint"; Value = "SMD-4P,3.2x2.7mm"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "SupplierPart"; Value = "C5123686"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Symbol"; Value = "BL-HB5GK33B-TRB"; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Viewing Angle"; Value = ""; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Voltage - Forward(Vf)"; Value = ""; VariantName = "[No Variations]"
+Change component parameters (AddParameter): Name = "Wavelength - Dominant"; Value = ""; VariantName = "[No Variations]"
+Added Pin To Net: NetName=LED_G Pin=LED5-1
+Added Pin To Net: NetName=LED_R Pin=LED5-2
+Added Pin To Net: NetName=NetLED5_3 Pin=LED5-3
+Added Pin To Net: NetName=NetLED5_3 Pin=LED5-4
+Added Pin To Net: NetName=NetLED5_3 Pin=R39-2
+Added Net: Name=NetLED5_3

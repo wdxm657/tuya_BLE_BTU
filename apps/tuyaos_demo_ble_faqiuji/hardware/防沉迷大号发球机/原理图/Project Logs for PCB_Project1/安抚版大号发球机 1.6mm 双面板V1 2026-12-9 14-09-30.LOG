@@ -1,0 +1,8 @@
+Removed Pin From Net: NetName=LED_H Pin=U5-42
+Removed Pin From Net: NetName=LED_L Pin=U5-43
+Removed Pin From Net: NetName=RX Pin=U5-45
+Removed Pin From Net: NetName=TX Pin=U5-46
+Added Pin To Net: NetName=RX Pin=U5-42
+Added Pin To Net: NetName=TX Pin=U5-43
+Added Pin To Net: NetName=LED_H Pin=U5-45
+Added Pin To Net: NetName=LED_L Pin=U5-46
