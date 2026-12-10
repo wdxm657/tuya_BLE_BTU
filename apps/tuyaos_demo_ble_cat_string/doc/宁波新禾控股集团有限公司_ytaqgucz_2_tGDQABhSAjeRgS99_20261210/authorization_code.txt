@@ -1,0 +1,5 @@
+生产凭证：tGDQABhSAjeRgS99
+授权数量：2
+授权日期：20261210 11:33:34
+固件名称：tuyaos_demo_ble_cat_string_1.0.0.bin
+模组型号：BTU
