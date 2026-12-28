@@ -212,32 +212,23 @@ extern unsigned int ota_program_offset;
 // #endif
 
 #ifndef BOARD_KEY_PIN
-// #define BOARD_KEY_PIN                           (TUYA_GPIO_NUM_16) // C0 按键
+#define BOARD_KEY_PIN                           (TUYA_GPIO_NUM_16) // C0 按键
 
 #endif
 
 #ifndef BOARD_LOG_TX_PIN
 // PD4 is the blue LED. Disable GPIO log output unless another TX pin is configured.
-#define BOARD_LOG_TX_PIN                        (TUYA_GPIO_NUM_MAX) // D4 调试日志输出引脚
+#define BOARD_LOG_TX_PIN                        (TUYA_GPIO_NUM_20) // C4 调试日志输出引脚
 
 #endif
 
-// 音频文件保存到外部FLASH
-#define NOR_FLASH_CS    TUYA_GPIO_NUM_26 // PD2
-#define NOR_FLASH_CCLK  TUYA_GPIO_NUM_31 // PD7
-#define NOR_FLASH_SDI   TUYA_GPIO_NUM_14 // PB6
-#define NOR_FLASH_SDO   TUYA_GPIO_NUM_15 // PB7
-#define NOR_FLASH_HOLD  TUYA_GPIO_NUM_27 // PD3
-#define NOR_FLASH_WP    TUYA_GPIO_NUM_12 // PB4
-
-// 已经使用了内置音频放大的C0,C1用数字音频 PC4 ADC采样暂时不用
-// #define ADC_AUDIO_IN  TUYA_GPIO_NUM_20 // PC4 ADC采样音频信号
-#define SPK_CTRL      TUYA_GPIO_NUM_19 // PC3 音频芯片功放功能控制
-#define SPK_POWER_CON TUYA_GPIO_NUM_13 // PB5 音频芯片电源开关
-
-
-#define LED_G TUYA_GPIO_NUM_1   // 蓝牙指示灯绿色 PA1
-#define LED_B TUYA_GPIO_NUM_28  // 蓝牙指示灯蓝色 PD4
+#define LED_BT_G TUYA_GPIO_NUM_1   // 蓝牙指示灯绿色 PA1
+#define LED_BT_B TUYA_GPIO_NUM_28  // 蓝牙指示灯蓝色 PD4
+#define LED_R TUYA_GPIO_NUM_31  // 其他指示灯红色 PD7
+#define LED_G TUYA_GPIO_NUM_17  // 其他指示灯绿色 PC1
+// 先不使用
+// #define TX TUYA_GPIO_NUM_27  // 与PUYA通信串口 PD3
+// #define RX TUYA_GPIO_NUM_0  // 与PUYA通信串口 PA0
 
 #endif
 
