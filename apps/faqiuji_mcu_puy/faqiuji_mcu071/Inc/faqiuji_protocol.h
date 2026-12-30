@@ -20,9 +20,11 @@ typedef enum
   FAQIUJI_CMD_CONTROL_SET = 0x15,
   FAQIUJI_CMD_CONFIG_SYNC = 0x16,
   FAQIUJI_CMD_DUTY_SET = 0x17,
+  FAQIUJI_CMD_AUDIO_CONTROL = 0x18,
   FAQIUJI_CMD_KEY_EVENT  = 0x20,
   FAQIUJI_CMD_STATUS_EVENT = 0x21,
   FAQIUJI_CMD_DEBUG_STRING = 0x22,
+  FAQIUJI_CMD_AUDIO_STATE = 0x23,
 } FAQIUJI_CMD_E;
 
 typedef enum
@@ -69,6 +71,7 @@ void faqiuji_protocol_input(uint8_t value);
 void faqiuji_protocol_send(uint8_t cmd, uint8_t seq,
                            const uint8_t *payload, uint8_t len);
 void faqiuji_protocol_key_event(uint8_t pressed);
+void faqiuji_protocol_audio_state(uint8_t flags, uint8_t file);
 void faqiuji_protocol_debug_string(const char *format, ...);
 void faqiuji_protocol_status_event(FAQIUJI_EVENT_TYPE_E type,
                                    const uint8_t *data,

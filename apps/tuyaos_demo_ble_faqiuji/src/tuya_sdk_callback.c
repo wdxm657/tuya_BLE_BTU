@@ -341,7 +341,7 @@ VOID_T tuya_ble_bulkdata_report_cb(UINT8_T* p_block_buf, UINT32_T block_length, 
 
 STATIC VOID_T faqiuji_record_key_process(VOID_T)
 {
-    enum { PRESET_MS = 3000U, CARRIER_MS = 5000U };
+    enum { PRESET_MS = 3000U };
     STATIC TUYA_GPIO_LEVEL_E raw = TUYA_GPIO_LEVEL_HIGH;
     STATIC TUYA_GPIO_LEVEL_E stable = TUYA_GPIO_LEVEL_HIGH;
     STATIC UINT32_T changed;
@@ -364,10 +364,7 @@ STATIC VOID_T faqiuji_record_key_process(VOID_T)
             UINT32_T held = changed - pressed_at;
             OPERATE_RET ret;
             CONST CHAR_T *action;
-            if (held >= CARRIER_MS) {
-                action = "preset carrier test";
-                ret = faqiuji_audio_toggle_silent_carrier();
-            } else if (held >= PRESET_MS) {
+            if (held >= PRESET_MS) {
                 action = "preset";
                 ret = faqiuji_audio_play_preset();
             } else {
@@ -382,10 +379,6 @@ STATIC VOID_T faqiuji_record_key_process(VOID_T)
         if (held >= PRESET_MS && prompted == 0U) {
             TAL_PR_DEBUG("Audio key: 3s, release for preset playback");
             prompted = 1U;
-        }
-        if (held >= CARRIER_MS && prompted == 1U) {
-            TAL_PR_DEBUG("Audio key: 5s, release for 50 / 75 / 100 kHz preset playback");
-            prompted = 2U;
         }
     }
 }

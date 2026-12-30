@@ -13,6 +13,7 @@
 #define FAQIUJI_MCU_FRAME_QUEUE_SIZE 8U
 #define FAQIUJI_KEY_LONG_PRESS_MS 3000UL
 #define FAQIUJI_CONFIG_RETRY_MS 1000UL
+#define FAQIUJI_MCU_STATUS_UNKNOWN_CMD 0x03U
 #define FAQIUJI_LOG_QUEUE_SIZE 8U
 #define FAQIUJI_LOG_REPORT_INTERVAL_MS 100UL
 
@@ -34,6 +35,7 @@ STATIC volatile UINT8_T sg_frame_queue_write = 0;
 STATIC BOOL_T sg_mcu_sync_pending;
 STATIC volatile BOOL_T sg_config_waiting;
 STATIC volatile BOOL_T sg_config_acked;
+STATIC volatile BOOL_T sg_config_unsupported;
 STATIC volatile UINT8_T sg_config_seq;
 STATIC UINT32_T sg_config_last_send_ms;
 STATIC CHAR_T sg_logs[FAQIUJI_LOG_QUEUE_SIZE][FAQIUJI_MCU_MAX_PAYLOAD + 1U];
@@ -240,6 +242,7 @@ OPERATE_RET faqiuji_mcu_protocol_init(VOID_T)
     sg_mcu_sync_pending = TRUE;
     sg_config_waiting = FALSE;
     sg_config_acked = FALSE;
+    sg_config_unsupported = FALSE;
     sg_log_head = 0U;
     sg_log_count = 0U;
     sg_log_last_report_ms = 0U;
@@ -295,9 +298,12 @@ STATIC VOID_T faqiuji_mcu_frame_done(UINT8_T crc_l, UINT8_T crc_h)
         }
         /* Keep boot CONFIG_SYNC ACKs even when the event queue is full. */
         if (sg_mcu.cmd == (FAQIUJI_MCU_CMD_CONFIG_SYNC | FAQIUJI_MCU_RESPONSE_FLAG)) {
-            if (sg_config_waiting && sg_mcu.seq == sg_config_seq &&
-                sg_mcu.len == 1U && sg_mcu.payload[0] == 0U) {
-                sg_config_acked = TRUE;
+            if (sg_config_waiting && sg_mcu.seq == sg_config_seq && sg_mcu.len == 1U) {
+                if (sg_mcu.payload[0] == 0U) {
+                    sg_config_acked = TRUE;
+                } else if (sg_mcu.payload[0] == FAQIUJI_MCU_STATUS_UNKNOWN_CMD) {
+                    sg_config_unsupported = TRUE;
+                }
             }
             faqiuji_mcu_reset_parser();
             return;
@@ -361,6 +367,10 @@ VOID_T faqiuji_mcu_protocol_process(VOID_T)
             sg_config_waiting = FALSE;
             sg_mcu_sync_pending = FALSE;
             TAL_PR_INFO("MCU boot CONFIG_SYNC acknowledged");
+        } else if (sg_config_unsupported) {
+            sg_config_waiting = FALSE;
+            sg_mcu_sync_pending = FALSE;
+            TAL_PR_WARN("MCU does not support boot CONFIG_SYNC");
         } else if (!sg_config_waiting ||
                    now - sg_config_last_send_ms >= FAQIUJI_CONFIG_RETRY_MS) {
             (VOID_T)app_dp_sync_to_mcu();
@@ -425,6 +435,7 @@ OPERATE_RET faqiuji_mcu_send_frame(UINT8_T cmd, UINT8_T seq,
 {
     UINT8_T frame[7 + FAQIUJI_MCU_MAX_PAYLOAD];
     UINT16_T crc;
+    INT32_T written;
 
     if (len > FAQIUJI_MCU_MAX_PAYLOAD || (len != 0 && payload == NULL)) {
         return OPRT_INVALID_PARM;
@@ -440,8 +451,13 @@ OPERATE_RET faqiuji_mcu_send_frame(UINT8_T cmd, UINT8_T seq,
     crc = faqiuji_crc16(&frame[1], (UINT16_T)(4 + len));
     frame[5 + len] = (UINT8_T)crc;
     frame[6 + len] = (UINT8_T)(crc >> 8);
-    return (tal_uart_write(FAQIUJI_MCU_PORT, frame, (UINT32_T)(7 + len)) != 7 + len) ?
-           OPRT_COM_ERROR : OPRT_OK;
+    written = tal_uart_write(FAQIUJI_MCU_PORT, frame, (UINT32_T)(7 + len));
+    if (written == 7 + len) return OPRT_OK;
+    if (cmd == FAQIUJI_MCU_CMD_AUDIO_CONTROL) {
+        TAL_PR_WARN("PUYA audio UART write: seq=%u bytes=%d/%u", seq,
+                    (int)written, (unsigned)(7U + len));
+    }
+    return OPRT_COM_ERROR;
 }
 
 OPERATE_RET faqiuji_mcu_send_wait_response(UINT8_T cmd,

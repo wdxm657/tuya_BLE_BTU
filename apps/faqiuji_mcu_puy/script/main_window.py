@@ -183,7 +183,7 @@ class MainWindow(QMainWindow):
         program_grid.addWidget(self.factory_button, 1, 0, 1, 3)
         self._add_action_button(
             program_grid,
-            "Program test audio (0x08008000, 96 KB)",
+            "Program F071 preset audio (0x08008000, 96 KB)",
             "program_test_audio",
             2,
             0,
@@ -192,7 +192,7 @@ class MainWindow(QMainWindow):
         )
         root.addWidget(program_box)
 
-        self.export_audio_button = QPushButton("Export recording WAV...")
+        self.export_audio_button = QPushButton("Export internal audio WAV...")
         self.export_audio_button.clicked.connect(
             lambda: self._run_operation("export_recording")
         )

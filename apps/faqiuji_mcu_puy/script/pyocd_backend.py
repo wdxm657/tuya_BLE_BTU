@@ -170,7 +170,7 @@ class PyOcdBackend:
     def program_test_audio(self, image_path: Path) -> None:
         if self.target_name != "PY32F071xB":
             raise FlashError(
-                "The test audio layout is reserved for the PY32F071xB DAC demo."
+                "The preset audio layout is reserved for the PY32F071xB audio firmware."
             )
         image_path = image_path.expanduser().resolve()
         if not image_path.is_file():

@@ -13,15 +13,12 @@ void HAL_UART_MspInit(UART_HandleTypeDef *huart)
   if (huart->Instance == USART1) {
     __HAL_RCC_GPIOB_CLK_ENABLE();
     __HAL_RCC_USART1_CLK_ENABLE();
-    gpio.Pin = GPIO_PIN_8;
+    gpio.Pin = GPIO_PIN_6 | GPIO_PIN_7;
     gpio.Mode = GPIO_MODE_AF_PP;
     gpio.Pull = GPIO_PULLUP;
     gpio.Speed = GPIO_SPEED_FREQ_HIGH;
-    gpio.Alternate = GPIO_AF9_USART1;
+    gpio.Alternate = GPIO_AF0_USART1;
     HAL_GPIO_Init(GPIOB, &gpio);
-    gpio.Pin = GPIO_PIN_9;
-    HAL_GPIO_Init(GPIOB, &gpio);
-    /* Blocking transmission does not require USART interrupts. */
   }
 }
 

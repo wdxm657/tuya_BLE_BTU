@@ -16,6 +16,9 @@ extern "C" {
 #define HAL_DAC_MODULE_ENABLED
 #define HAL_ADC_MODULE_ENABLED
 #define HAL_UART_MODULE_ENABLED
+#define HAL_I2S_MODULE_ENABLED
+#define HAL_SPI_MODULE_ENABLED
+#define USE_SPI_CRC 0U
 
 #define HSI_VALUE              ((uint32_t)8000000U)
 #define HSE_VALUE              ((uint32_t)24000000U)
@@ -64,6 +67,8 @@ extern "C" {
 #ifdef HAL_UART_MODULE_ENABLED
 #include "py32f071_hal_uart.h"
 #endif
+#include "py32f071_hal_i2s.h"
+#include "py32f071_hal_spi.h"
 
 #ifdef __cplusplus
 }

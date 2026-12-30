@@ -61,7 +61,7 @@ OPERATE_RET faqiuji_audio_record_start(UINT8_T file)
 OPERATE_RET faqiuji_audio_record_and_play(VOID_T)
 {
     OPERATE_RET ret;
-    if (faqiuji_audio_is_recording()) return OPRT_COM_ERROR;
+    /* Only PUYA knows whether capture is still active. */
     ret = send(RECORD_AND_PLAY, FAQIUJI_AUDIO_USER_FILE_ID);
     if (ret == OPRT_OK) s_state = FAQIUJI_AUDIO_STATE_RECORDING;
     return ret;

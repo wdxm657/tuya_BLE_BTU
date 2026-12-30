@@ -1,10 +1,11 @@
 #include "faqiuji_protocol.h"
+#include "faqiuji_audio.h"
+#ifdef FAQIUJI_ENABLE_LAUNCHER
 #include "gpio_config.h"
 #include "faqiuji_launcher.h"
 #include "faqiuji_device.h"
 #include "faqiuji_ota.h"
-#include "FreeRTOS.h"
-#include "semphr.h"
+#endif
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -35,16 +36,10 @@ typedef struct
 
 static FAQIUJI_PROTOCOL_CTX_T sg_protocol;
 static uint8_t sg_event_seq;
-static SemaphoreHandle_t sg_tx_mutex;
 
 static uint8_t faqiuji_protocol_next_seq(void)
 {
-  uint8_t seq;
-
-  taskENTER_CRITICAL();
-  seq = ++sg_event_seq;
-  taskEXIT_CRITICAL();
-  return seq;
+  return ++sg_event_seq;
 }
 
 static uint16_t faqiuji_crc16(const uint8_t *data, uint16_t len)
@@ -81,6 +76,7 @@ static void faqiuji_protocol_handle_frame(void)
 {
   const FAQIUJI_FRAME_T *frame = &sg_protocol.frame;
   uint8_t status = FAQIUJI_STATUS_OK;
+#ifdef FAQIUJI_ENABLE_LAUNCHER
   if (frame->cmd >= FAQIUJI_CMD_OTA_INFO &&
       frame->cmd <= FAQIUJI_CMD_OTA_REBOOT) {
     faqiuji_ota_handle(frame);
@@ -92,7 +88,15 @@ static void faqiuji_protocol_handle_frame(void)
     faqiuji_protocol_reply(frame->cmd, frame->seq, FAQIUJI_STATUS_BUSY);
     return;
   }
+#endif
   switch (frame->cmd) {
+    case FAQIUJI_CMD_AUDIO_CONTROL:
+      status = frame->len == 2U ?
+          faqiuji_audio_command(frame->payload[0], frame->payload[1]) :
+          FAQIUJI_STATUS_BAD_LENGTH;
+      faqiuji_protocol_reply(frame->cmd, frame->seq, (FAQIUJI_STATUS_E)status);
+      if (status == FAQIUJI_STATUS_OK) faqiuji_audio_report();
+      break;
     case FAQIUJI_CMD_PING:
       if (frame->len != 0U) {
         status = FAQIUJI_STATUS_BAD_LENGTH;
@@ -105,6 +109,7 @@ static void faqiuji_protocol_handle_frame(void)
       /* A PING response is not a request and must never be answered again. */
       break;
 
+#ifdef FAQIUJI_ENABLE_LAUNCHER
     case FAQIUJI_CMD_CONFIG_SET:
       {
         uint16_t max_count = 0U;
@@ -189,7 +194,9 @@ static void faqiuji_protocol_handle_frame(void)
       }
       break;
 
+#endif
     default:
+      if ((frame->cmd & FAQIUJI_RESPONSE_FLAG) != 0U) break;
       faqiuji_protocol_debug_string("CMD UNKNOWN cmd=0x%02X len=%u",
                                     frame->cmd, frame->len);
       faqiuji_protocol_reply(frame->cmd, frame->seq,
@@ -227,7 +234,6 @@ void faqiuji_protocol_init(UART_HandleTypeDef *huart)
   sg_protocol.huart = huart;
   sg_protocol.state = FAQIUJI_RX_WAIT_HEAD;
   sg_event_seq = 0U;
-  sg_tx_mutex = xSemaphoreCreateMutex();
 }
 
 void faqiuji_protocol_input(uint8_t value)
@@ -296,20 +302,12 @@ void faqiuji_protocol_send(uint8_t cmd, uint8_t seq,
 {
   uint8_t tx[7U + FAQIUJI_MAX_PAYLOAD];
   uint16_t crc;
-  BaseType_t mutex_taken = pdFALSE;
 
   if (sg_protocol.huart == NULL || len > FAQIUJI_MAX_PAYLOAD ||
       (len != 0U && payload == NULL)) {
     return;
   }
 
-  /* All protocol producers share this UART. Protect the whole frame. */
-  if (sg_tx_mutex != NULL) {
-    mutex_taken = xSemaphoreTake(sg_tx_mutex, portMAX_DELAY);
-    if (mutex_taken != pdTRUE) {
-      return;
-    }
-  }
 
   tx[0] = FAQIUJI_FRAME_HEAD;
   tx[1] = FAQIUJI_FRAME_VERSION;
@@ -327,9 +325,6 @@ void faqiuji_protocol_send(uint8_t cmd, uint8_t seq,
   (void)HAL_UART_Transmit(sg_protocol.huart, tx, (uint16_t)(7U + len),
                           100U);
 
-  if (mutex_taken == pdTRUE) {
-    (void)xSemaphoreGive(sg_tx_mutex);
-  }
 }
 
 void faqiuji_protocol_key_event(uint8_t pressed)
@@ -340,6 +335,13 @@ void faqiuji_protocol_key_event(uint8_t pressed)
   }
   faqiuji_protocol_send(FAQIUJI_CMD_KEY_EVENT, faqiuji_protocol_next_seq(),
                         &payload, 1U);
+}
+
+void faqiuji_protocol_audio_state(uint8_t flags, uint8_t file)
+{
+  const uint8_t payload[] = {flags, file};
+  faqiuji_protocol_send(FAQIUJI_CMD_AUDIO_STATE, faqiuji_protocol_next_seq(),
+                        payload, sizeof(payload));
 }
 
 void faqiuji_protocol_debug_string(const char *format, ...)

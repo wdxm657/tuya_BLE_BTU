@@ -1,12 +1,27 @@
 #include "main.h"
 #include "faqiuji_audio.h"
-#include "faqiuji_record.h"
-#include "FreeRTOS.h"
-#include "task.h"
+#include "faqiuji_protocol.h"
 
 static void APP_SystemClockConfig(void);
 static void APP_DebugUartInit(void);
 static UART_HandleTypeDef sg_debug_uart;
+static volatile uint8_t rx_head, rx_tail;
+static uint8_t rx_buffer[256];
+
+void USART1_IRQHandler(void)
+{
+  uint32_t sr = USART1->SR;
+  if ((sr & (USART_SR_RXNE | USART_SR_ORE | USART_SR_FE | USART_SR_NE)) != 0U) {
+    uint8_t byte = (uint8_t)USART1->DR;
+    uint8_t next = (uint8_t)(rx_head + 1U);
+    if ((sr & USART_SR_RXNE) != 0U && next != rx_tail) {
+      rx_buffer[rx_head] = byte;
+      __DMB();
+      rx_head = next;
+    }
+  }
+}
+
 
 void APP_LogTimestamp(void)
 {
@@ -50,21 +65,20 @@ int main(void)
   HAL_Init();
   APP_SystemClockConfig();
   APP_DebugUartInit();
-  APP_LOG("F071 audio/record ready; USART1 PB8/PB9 AF9 115200\r\n");
+  faqiuji_protocol_init(&sg_debug_uart);
+  HAL_NVIC_SetPriority(USART1_IRQn, 1U, 0U);
+  HAL_NVIC_EnableIRQ(USART1_IRQn);
+  USART1->CR1 |= USART_CR1_RXNEIE;
   faqiuji_audio_init();
-
-  if (xTaskCreate(faqiuji_record_task, "record", 256, NULL, 2, NULL) !=
-      pdPASS) {
-    APP_ErrorHandler();
+  for (;;) {
+    unsigned budget = 96U;
+    while (rx_tail != rx_head && budget-- != 0U) {
+      uint8_t byte = rx_buffer[rx_tail++];
+      faqiuji_protocol_input(byte);
+    }
+    faqiuji_audio_poll();
+    __WFI();
   }
-  if (xTaskCreate(faqiuji_audio_task, "audio", 192, NULL, 1, NULL) !=
-      pdPASS) {
-    APP_ErrorHandler();
-  }
-
-  vTaskStartScheduler();
-  APP_ErrorHandler();
-  return 0;
 }
 
 static void APP_SystemClockConfig(void)
@@ -75,7 +89,7 @@ static void APP_SystemClockConfig(void)
   osc.OscillatorType = RCC_OSCILLATORTYPE_HSI;
   osc.HSIState = RCC_HSI_ON;
   osc.HSIDiv = RCC_HSI_DIV1;
-  osc.HSICalibrationValue = RCC_HSICALIBRATION_8MHz;
+  osc.HSICalibrationValue = RCC_HSICALIBRATION_24MHz;
   osc.HSEState = RCC_HSE_OFF;
   osc.LSIState = RCC_LSI_OFF;
   osc.LSEState = RCC_LSE_OFF;
