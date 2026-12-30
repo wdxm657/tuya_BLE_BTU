@@ -16,6 +16,8 @@ extern "C" {
 #define FAQIUJI_MCU_OTA_DATA_MAX     60U
 #define FAQIUJI_MCU_OTA_PROTOCOL_VERSION 2U
 #define FAQIUJI_MCU_OTA_EXEC_BASE    0x08004000UL
+#define FAQIUJI_AUDIO_STATE_RECORDING 1U
+#define FAQIUJI_AUDIO_STATE_PLAYING   2U
 
 typedef enum {
     FAQIUJI_MCU_CMD_PING       = 0x01,
@@ -23,9 +25,11 @@ typedef enum {
     FAQIUJI_MCU_CMD_CONTROL_SET = 0x15,
     FAQIUJI_MCU_CMD_CONFIG_SYNC = 0x16,
     FAQIUJI_MCU_CMD_DUTY_SET = 0x17,
+    FAQIUJI_MCU_CMD_AUDIO_CONTROL = 0x18,
     FAQIUJI_MCU_CMD_KEY_EVENT  = 0x20,
     FAQIUJI_MCU_CMD_STATUS_EVENT = 0x21,
     FAQIUJI_MCU_CMD_DEBUG_STRING = 0x22,
+    FAQIUJI_MCU_CMD_AUDIO_STATE = 0x23,
     FAQIUJI_MCU_CMD_OTA_INFO = 0x30,
     FAQIUJI_MCU_CMD_OTA_BEGIN = 0x31,
     FAQIUJI_MCU_CMD_OTA_DATA = 0x32,
@@ -65,6 +69,8 @@ OPERATE_RET faqiuji_mcu_protocol_init(VOID_T);
 VOID_T faqiuji_mcu_protocol_input(CONST UINT8_T *data, UINT16_T len);
 VOID_T faqiuji_mcu_protocol_process(VOID_T);
 OPERATE_RET faqiuji_mcu_send(UINT8_T cmd, CONST UINT8_T *payload, UINT8_T len);
+OPERATE_RET faqiuji_mcu_send_tracked(UINT8_T cmd, CONST UINT8_T *payload,
+                                     UINT8_T len, UINT8_T *seq);
 OPERATE_RET faqiuji_mcu_send_frame(UINT8_T cmd, UINT8_T seq,
                                    CONST UINT8_T *payload, UINT8_T len);
 OPERATE_RET faqiuji_mcu_send_wait_response(UINT8_T cmd,

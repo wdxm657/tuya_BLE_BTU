@@ -99,14 +99,7 @@ STATIC VOID_T app_dp_set_defaults(VOID_T)
 OPERATE_RET app_dp_save_persistent(VOID_T)
 {
     faqiuji_dp_flash_data_t data = {0};
-    BOOL_T record_guard;
     OPERATE_RET ret;
-
-    record_guard = faqiuji_audio_record_pause_for_flash();
-    if (!record_guard) {
-        TAL_PR_ERR("FAQIUJI config save blocked while recording Flash is busy");
-        return OPRT_COM_ERROR;
-    }
 
     data.magic = FAQIUJI_DP_FLASH_MAGIC;
     data.version = FAQIUJI_DP_FLASH_VERSION;
@@ -122,7 +115,6 @@ OPERATE_RET app_dp_save_persistent(VOID_T)
                           FAQIUJI_DP_FLASH_ERASE_SIZE);
     if (ret != OPRT_OK) {
         TAL_PR_ERR("FAQIUJI flash erase failed: %d", ret);
-        faqiuji_audio_record_resume_after_flash();
         return ret;
     }
     ret = tal_flash_write(USER_FLASH_ADDR_FAQIUJI,
@@ -131,7 +123,6 @@ OPERATE_RET app_dp_save_persistent(VOID_T)
                 ret, data.switch_enabled, data.launch_mode,
                 data.auto_tease_count, data.standby_tease_min,
                 data.sound_mode, data.volume, data.motor_speed);
-    faqiuji_audio_record_resume_after_flash();
     return ret;
 }
 

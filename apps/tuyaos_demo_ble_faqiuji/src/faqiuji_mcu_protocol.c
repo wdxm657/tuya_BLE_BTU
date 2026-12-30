@@ -5,6 +5,7 @@
 #include "tuya_ble_api.h"
 #include "tuya_sdk_callback.h"
 #include "faqiuji_mcu_protocol.h"
+#include "faqiuji_audio.h"
 #include "app_dp_parser.h"
 #include "tuya_ble_attach_ota_port.h"
 
@@ -30,7 +31,6 @@ STATIC UINT8_T sg_mcu_seq = 0;
 STATIC FAQIUJI_MCU_FRAME_T sg_frame_queue[FAQIUJI_MCU_FRAME_QUEUE_SIZE];
 STATIC volatile UINT8_T sg_frame_queue_read = 0;
 STATIC volatile UINT8_T sg_frame_queue_write = 0;
-STATIC volatile UINT8_T sg_frame_queue_count = 0;
 STATIC BOOL_T sg_mcu_sync_pending;
 STATIC volatile BOOL_T sg_config_waiting;
 STATIC volatile BOOL_T sg_config_acked;
@@ -124,10 +124,21 @@ STATIC VOID_T faqiuji_mcu_frame_cb(CONST FAQIUJI_MCU_FRAME_T *frame)
         return;
     }
 
+    if (frame->cmd == FAQIUJI_MCU_CMD_AUDIO_STATE && frame->len == 2U) {
+        faqiuji_audio_update_state(frame->payload[0], frame->payload[1]);
+        return;
+    }
+    if (frame->cmd == (FAQIUJI_MCU_CMD_AUDIO_CONTROL | FAQIUJI_MCU_RESPONSE_FLAG) &&
+        frame->len == 1U) {
+        TAL_PR_DEBUG("PUYA audio ACK: seq=%u status=%u",
+                     frame->seq, frame->payload[0]);
+        faqiuji_audio_ack(frame->seq, frame->payload[0]);
+        return;
+    }
     if (frame->cmd == FAQIUJI_MCU_CMD_DEBUG_STRING) {
         memcpy(debug_text, frame->payload, frame->len);
         debug_text[frame->len] = '\0';
-        TAL_PR_INFO("MCU DEBUG: %s", debug_text);
+        TAL_PR_DEBUG("PUYA: %s", debug_text);
         faqiuji_mcu_queue_log(debug_text, frame->len);
         return;
     }
@@ -226,7 +237,6 @@ OPERATE_RET faqiuji_mcu_protocol_init(VOID_T)
     sg_mcu_seq = 0U;
     sg_frame_queue_read = 0U;
     sg_frame_queue_write = 0U;
-    sg_frame_queue_count = 0U;
     sg_mcu_sync_pending = TRUE;
     sg_config_waiting = FALSE;
     sg_config_acked = FALSE;
@@ -292,18 +302,15 @@ STATIC VOID_T faqiuji_mcu_frame_done(UINT8_T crc_l, UINT8_T crc_h)
             faqiuji_mcu_reset_parser();
             return;
         }
-        if (sg_frame_queue_count < FAQIUJI_MCU_FRAME_QUEUE_SIZE) {
+        UINT8_T next = (sg_frame_queue_write + 1U) % FAQIUJI_MCU_FRAME_QUEUE_SIZE;
+        if (next != sg_frame_queue_read) {
             FAQIUJI_MCU_FRAME_T *frame =
                 &sg_frame_queue[sg_frame_queue_write];
             frame->cmd = sg_mcu.cmd;
             frame->seq = sg_mcu.seq;
             frame->len = sg_mcu.len;
             memcpy(frame->payload, sg_mcu.payload, sg_mcu.len);
-            sg_frame_queue_write++;
-            if (sg_frame_queue_write >= FAQIUJI_MCU_FRAME_QUEUE_SIZE) {
-                sg_frame_queue_write = 0;
-            }
-            sg_frame_queue_count++;
+            sg_frame_queue_write = next;
         }
     } else {
         TAL_PR_WARN("faqiuji mcu crc error");
@@ -319,13 +326,12 @@ VOID_T faqiuji_mcu_protocol_process(VOID_T)
 #if defined(TUYA_BLE_FEATURE_ATTACH_OTA_ENABLE) && (TUYA_BLE_FEATURE_ATTACH_OTA_ENABLE == 1)
     tuya_ble_attach_ota_port_process();
 #endif
-    while (sg_frame_queue_count > 0U) {
+    while (sg_frame_queue_read != sg_frame_queue_write) {
         frame = sg_frame_queue[sg_frame_queue_read];
         sg_frame_queue_read++;
         if (sg_frame_queue_read >= FAQIUJI_MCU_FRAME_QUEUE_SIZE) {
             sg_frame_queue_read = 0;
         }
-        sg_frame_queue_count--;
         faqiuji_mcu_frame_cb(&frame);
     }
 
@@ -405,6 +411,13 @@ VOID_T faqiuji_mcu_protocol_input(CONST UINT8_T *data, UINT16_T len)
 OPERATE_RET faqiuji_mcu_send(UINT8_T cmd, CONST UINT8_T *payload, UINT8_T len)
 {
     return faqiuji_mcu_send_frame(cmd, ++sg_mcu_seq, payload, len);
+}
+
+OPERATE_RET faqiuji_mcu_send_tracked(UINT8_T cmd, CONST UINT8_T *payload,
+                                     UINT8_T len, UINT8_T *seq)
+{
+    *seq = ++sg_mcu_seq;
+    return faqiuji_mcu_send_frame(cmd, *seq, payload, len);
 }
 
 OPERATE_RET faqiuji_mcu_send_frame(UINT8_T cmd, UINT8_T seq,

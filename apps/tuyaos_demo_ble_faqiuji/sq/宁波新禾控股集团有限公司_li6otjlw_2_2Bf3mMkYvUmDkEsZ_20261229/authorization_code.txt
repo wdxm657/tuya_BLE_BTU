@@ -1,0 +1,5 @@
+生产凭证：2Bf3mMkYvUmDkEsZ
+授权数量：2
+授权日期：20261229 13:43:56
+固件名称：tuyaos_demo_ble_faqiuji_1.0.0.bin
+模组型号：BTU
