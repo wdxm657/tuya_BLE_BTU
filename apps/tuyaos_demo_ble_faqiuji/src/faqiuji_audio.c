@@ -4,7 +4,7 @@
 #include "tal_log.h"
 
 enum { RECORD = 1, RECORD_STOP, PLAY, STOP, VOLUME, CLEAR, RECORD_AND_PLAY, PLAY_PRESET,
-       SILENT_CARRIER };
+       AUDIO_TEST_KEY };
 
 static UINT8_T s_state, s_file, s_finished;
 static UINT8_T s_volume = 50U;
@@ -79,9 +79,9 @@ OPERATE_RET faqiuji_audio_play_preset(VOID_T)
     return send(PLAY_PRESET, 0U);
 }
 
-OPERATE_RET faqiuji_audio_toggle_silent_carrier(VOID_T)
+OPERATE_RET faqiuji_audio_test_key(FAQIUJI_AUDIO_KEY_E action)
 {
-    return send(SILENT_CARRIER, 0U);
+    return send(AUDIO_TEST_KEY, (UINT8_T)action);
 }
 
 VOID_T faqiuji_audio_record_request_stop(VOID_T) { (VOID_T)faqiuji_audio_record_stop(); }

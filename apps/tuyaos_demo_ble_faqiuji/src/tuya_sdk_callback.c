@@ -341,7 +341,7 @@ VOID_T tuya_ble_bulkdata_report_cb(UINT8_T* p_block_buf, UINT32_T block_length, 
 
 STATIC VOID_T faqiuji_record_key_process(VOID_T)
 {
-    enum { PRESET_MS = 3000U };
+    enum { PRESET_MS = 3000U, TEST_MS = 5000U };
     STATIC TUYA_GPIO_LEVEL_E raw = TUYA_GPIO_LEVEL_HIGH;
     STATIC TUYA_GPIO_LEVEL_E stable = TUYA_GPIO_LEVEL_HIGH;
     STATIC UINT32_T changed;
@@ -364,19 +364,25 @@ STATIC VOID_T faqiuji_record_key_process(VOID_T)
             UINT32_T held = changed - pressed_at;
             OPERATE_RET ret;
             CONST CHAR_T *action;
-            if (held >= PRESET_MS) {
+            if (held >= TEST_MS) {
+                action = "toggle PWM test";
+                ret = faqiuji_audio_test_key(FAQIUJI_AUDIO_KEY_TOGGLE_TEST);
+            } else if (held >= PRESET_MS) {
                 action = "preset";
-                ret = faqiuji_audio_play_preset();
+                ret = faqiuji_audio_test_key(FAQIUJI_AUDIO_KEY_PRESET);
             } else {
-                action = "record";
-                ret = faqiuji_audio_record_and_play();
+                action = "short press";
+                ret = faqiuji_audio_test_key(FAQIUJI_AUDIO_KEY_SHORT);
             }
             TAL_PR_DEBUG("Audio key: %s ret=%d", action, ret);
         }
     }
     if (raw == TUYA_GPIO_LEVEL_LOW && stable == TUYA_GPIO_LEVEL_LOW) {
         UINT32_T held = now - pressed_at;
-        if (held >= PRESET_MS && prompted == 0U) {
+        if (held >= TEST_MS && prompted < 2U) {
+            TAL_PR_DEBUG("Audio key: 5s, release to enter/exit PWM test");
+            prompted = 2U;
+        } else if (held >= PRESET_MS && prompted == 0U) {
             TAL_PR_DEBUG("Audio key: 3s, release for preset playback");
             prompted = 1U;
         }
