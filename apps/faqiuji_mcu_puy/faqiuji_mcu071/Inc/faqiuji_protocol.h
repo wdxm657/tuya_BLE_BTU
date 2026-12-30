@@ -25,6 +25,7 @@ typedef enum
   FAQIUJI_CMD_STATUS_EVENT = 0x21,
   FAQIUJI_CMD_DEBUG_STRING = 0x22,
   FAQIUJI_CMD_AUDIO_STATE = 0x23,
+  FAQIUJI_CMD_READY = 0x24,
 } FAQIUJI_CMD_E;
 
 typedef enum
@@ -66,7 +67,20 @@ typedef struct
   uint8_t payload[FAQIUJI_MAX_PAYLOAD];
 } FAQIUJI_FRAME_T;
 
+typedef struct
+{
+  uint16_t max_count;
+  uint16_t standby_min;
+  uint8_t enabled;
+  uint8_t mode;
+  uint8_t motor_speed;
+  uint8_t sound_mode;
+  uint8_t volume;
+} FAQIUJI_USER_CONFIG_T;
+
+const FAQIUJI_USER_CONFIG_T *faqiuji_protocol_user_config(void);
 void faqiuji_protocol_init(UART_HandleTypeDef *huart);
+void faqiuji_protocol_ready(void);
 void faqiuji_protocol_input(uint8_t value);
 void faqiuji_protocol_send(uint8_t cmd, uint8_t seq,
                            const uint8_t *payload, uint8_t len);

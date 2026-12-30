@@ -41,6 +41,7 @@
 #include "app_config.h"
 #include "app_dp_parser.h"
 #include "faqiuji_mcu_protocol.h"
+#include "faqiuji_puya_uart.h"
 #include "faqiuji_audio.h"
 
 /***********************************************************************
@@ -49,7 +50,6 @@
 #if defined(TUYA_SDK_TEST) && (TUYA_SDK_TEST == 1)
 #define  TUYA_BLE_BULKDATA_BLOCK_SIZE 512
 #endif
-#define SHOUQUAN 0
 #define BLE_LED_BLINK_MS 500U
 
 /***********************************************************************
@@ -82,11 +82,11 @@ TAL_UART_CFG_T tal_uart_cfg = {
     .rx_buffer_size = 256,
     .open_mode = O_BLOCK,
     {
-        #if !SHOUQUAN
-        .baudrate = 115200,
-        #else
+#if SHOUQUAN
         .baudrate = 9600,
-        #endif
+#else
+        .baudrate = 115200,
+#endif
         .parity = TUYA_UART_PARITY_TYPE_NONE,
         .databits = TUYA_UART_DATA_LEN_8BIT,
         .stopbits = TUYA_UART_STOP_LEN_1BIT,
@@ -283,29 +283,40 @@ STATIC VOID_T tuya_ble_evt_callback(TAL_BLE_EVT_PARAMS_T *p_event)
 
 #if defined(ENABLE_LOG) && (ENABLE_LOG == 1)
 
+extern VOID_T tkl_system_log_output(CONST UINT8_T *buf, UINT32_T size);
+STATIC UINT8_T s_log_buf[1024];
+STATIC UINT16_T s_log_read, s_log_write;
+
 STATIC VOID_T tuya_log_output_cb(IN CONST CHAR_T *str)
 {
-    VOID_T tkl_system_log_output(CONST UINT8_T *buf, UINT32_T size);
-    tkl_system_log_output((VOID_T*)str, strlen((VOID_T*)str));
+    UINT_T len = strlen(str);
+    UINT_T free = (s_log_read + sizeof(s_log_buf) - s_log_write - 1U) % sizeof(s_log_buf);
+    if (len > free) return;
+    while (len-- != 0U) {
+        s_log_buf[s_log_write] = (UINT8_T)*str++;
+        s_log_write = (s_log_write + 1U) % sizeof(s_log_buf);
+    }
 }
 
+STATIC BOOL_T faqiuji_log_poll(VOID_T)
+{
+    /* The SDK's GPIO log writer masks interrupts for each character. */
+    if (s_log_read != s_log_write && !faqiuji_puya_uart_busy()) {
+        tkl_system_log_output(&s_log_buf[s_log_read], 1U);
+        s_log_read = (s_log_read + 1U) % sizeof(s_log_buf);
+    }
+    return s_log_read != s_log_write;
+}
 #endif
 
 STATIC VOID_T tuya_uart_irq_rx_cb(TUYA_UART_NUM_E port_id, VOID_T *buff, UINT16_T len)
 {
     if (port_id == TUYA_UART_NUM_0) {
-        #if !SHOUQUAN
-        faqiuji_mcu_protocol_input(buff, len);
-        #else
-        UINT8_T* TEST = (UINT8_T*)buff;
-        for (size_t i = 0; i < len; i++)
-        {
-            tal_log_print_raw("%2x", TEST[i]);
-            /* code */
-        }
-        tal_log_print_raw("\r\n");
+#if SHOUQUAN
         tuya_ble_common_uart_receive_data(buff, len);
-        #endif
+#else
+        faqiuji_puya_uart_receive((CONST UINT8_T *)buff, len);
+#endif
     } else {
 #if defined(TUYA_SDK_TEST) && (TUYA_SDK_TEST == 1)
         test_cmd_send(TEST_ID_GET(TEST_GID_UART, TEST_CID_RX_UART_PORT), (VOID_T*)&port_id, SIZEOF(UINT32_T));
@@ -339,55 +350,6 @@ VOID_T tuya_ble_bulkdata_report_cb(UINT8_T* p_block_buf, UINT32_T block_length, 
 
 #endif
 
-STATIC VOID_T faqiuji_record_key_process(VOID_T)
-{
-    enum { PRESET_MS = 3000U, TEST_MS = 5000U };
-    STATIC TUYA_GPIO_LEVEL_E raw = TUYA_GPIO_LEVEL_HIGH;
-    STATIC TUYA_GPIO_LEVEL_E stable = TUYA_GPIO_LEVEL_HIGH;
-    STATIC UINT32_T changed;
-    STATIC UINT32_T pressed_at;
-    STATIC UINT8_T prompted;
-    TUYA_GPIO_LEVEL_E level;
-    UINT32_T now = tkl_system_get_millisecond();
-
-    if (tal_gpio_read(BOARD_KEY_PIN, &level) != OPRT_OK) return;
-    if (level != raw) {
-        raw = level;
-        changed = now;
-    }
-    if (raw != stable && now - changed >= 30U) {
-        stable = raw;
-        if (stable == TUYA_GPIO_LEVEL_LOW) {
-            pressed_at = changed;
-            prompted = 0U;
-        } else {
-            UINT32_T held = changed - pressed_at;
-            OPERATE_RET ret;
-            CONST CHAR_T *action;
-            if (held >= TEST_MS) {
-                action = "toggle PWM test";
-                ret = faqiuji_audio_test_key(FAQIUJI_AUDIO_KEY_TOGGLE_TEST);
-            } else if (held >= PRESET_MS) {
-                action = "preset";
-                ret = faqiuji_audio_test_key(FAQIUJI_AUDIO_KEY_PRESET);
-            } else {
-                action = "short press";
-                ret = faqiuji_audio_test_key(FAQIUJI_AUDIO_KEY_SHORT);
-            }
-            TAL_PR_DEBUG("Audio key: %s ret=%d", action, ret);
-        }
-    }
-    if (raw == TUYA_GPIO_LEVEL_LOW && stable == TUYA_GPIO_LEVEL_LOW) {
-        UINT32_T held = now - pressed_at;
-        if (held >= TEST_MS && prompted < 2U) {
-            TAL_PR_DEBUG("Audio key: 5s, release to enter/exit PWM test");
-            prompted = 2U;
-        } else if (held >= PRESET_MS && prompted == 0U) {
-            TAL_PR_DEBUG("Audio key: 3s, release for preset playback");
-            prompted = 1U;
-        }
-    }
-}
 STATIC VOID_T faqiuji_board_io_init(VOID_T)
 {
     TUYA_GPIO_BASE_CFG_T high_cfg = {
@@ -397,6 +359,37 @@ STATIC VOID_T faqiuji_board_io_init(VOID_T)
     };
     tal_gpio_init(LED_BT_G, &high_cfg);
     tal_gpio_init(LED_BT_B, &high_cfg);
+}
+
+STATIC BOOL_T faqiuji_unbind_key_process(VOID_T)
+{
+    STATIC TUYA_GPIO_LEVEL_E raw = TUYA_GPIO_LEVEL_HIGH;
+    STATIC TUYA_GPIO_LEVEL_E stable = TUYA_GPIO_LEVEL_HIGH;
+    STATIC UINT32_T changed_at;
+    STATIC BOOL_T handled;
+    TUYA_GPIO_LEVEL_E level;
+    UINT32_T now = tkl_system_get_millisecond();
+
+    if (tal_gpio_read(BOARD_KEY_PIN, &level) != OPRT_OK) {
+        return FALSE;
+    }
+    if (level != raw) {
+        raw = level;
+        changed_at = now;
+    }
+    if (raw != stable && now - changed_at >= 30U) {
+        stable = raw;
+        if (stable == TUYA_GPIO_LEVEL_HIGH) {
+            handled = FALSE;
+        }
+    }
+    if (raw == TUYA_GPIO_LEVEL_LOW && stable == TUYA_GPIO_LEVEL_LOW &&
+        !handled && now - changed_at >= 3000U) {
+        tuya_ble_status_t ret = tuya_ble_device_unbind();
+        handled = TRUE;
+        TAL_PR_INFO("Factory key: BLE unbind request ret=%d", ret);
+    }
+    return raw == TUYA_GPIO_LEVEL_LOW || stable == TUYA_GPIO_LEVEL_LOW;
 }
 
 OPERATE_RET app_config_info_set(VOID_T)
@@ -465,10 +458,15 @@ OPERATE_RET tuya_init_last(VOID_T)
     if (ret != OPRT_OK) return ret;
 
     (VOID_T)faqiuji_mcu_protocol_init();
-    tal_uart_rx_reg_irq_cb(TUYA_UART_NUM_0, tuya_uart_irq_rx_cb);
     (VOID_T)app_dp_load_persistent();
 
     tuya_ble_protocol_init();
+    tal_uart_rx_reg_irq_cb(TUYA_UART_NUM_0, tuya_uart_irq_rx_cb);
+#if SHOUQUAN
+    TAL_PR_INFO("UART0: factory authorization, 9600 8N1");
+#else
+    TAL_PR_INFO("UART0: PUYA hardware UART, 115200 8N1");
+#endif
     (VOID_T)tal_sw_timer_create(faqiuji_ble_led_blink, NULL, &s_ble_led_timer);
 
 #if defined(TUYA_SDK_TEST) && (TUYA_SDK_TEST == 1)
@@ -499,6 +497,7 @@ OPERATE_RET tuya_init_last(VOID_T)
 
 OPERATE_RET tuya_main_loop(VOID_T)
 {
+    BOOL_T key_active;
 #if !TUYA_BLE_USE_OS
     tuya_ble_main_tasks_exec();
 #endif
@@ -506,11 +505,14 @@ OPERATE_RET tuya_main_loop(VOID_T)
 #if !SHOUQUAN
     faqiuji_mcu_protocol_process();
     faqiuji_audio_process();
-    faqiuji_record_key_process();
     app_dp_process_audio_events();
 #endif
-//    tal_watchdog_refresh();
-    return (tuya_ble_sleep_allowed_check() == TRUE);
+    key_active = faqiuji_unbind_key_process();
+#if defined(ENABLE_LOG) && (ENABLE_LOG == 1)
+    if (faqiuji_log_poll()) return FALSE;
+#endif
+    return !key_active && !faqiuji_puya_uart_busy() &&
+           tuya_ble_sleep_allowed_check() == TRUE;
 }
 
 UINT16_T tuya_app_get_conn_handle(VOID_T)

@@ -3,8 +3,7 @@
 #include "tkl_system.h"
 #include "tal_log.h"
 
-enum { RECORD = 1, RECORD_STOP, PLAY, STOP, VOLUME, CLEAR, RECORD_AND_PLAY, PLAY_PRESET,
-       AUDIO_TEST_KEY };
+enum { RECORD = 1, RECORD_STOP, PLAY, STOP, VOLUME, CLEAR, RECORD_AND_PLAY, PLAY_PRESET };
 
 static UINT8_T s_state, s_file, s_finished;
 static UINT8_T s_volume = 50U;
@@ -77,11 +76,6 @@ OPERATE_RET faqiuji_audio_record_stop(VOID_T)
 OPERATE_RET faqiuji_audio_play_preset(VOID_T)
 {
     return send(PLAY_PRESET, 0U);
-}
-
-OPERATE_RET faqiuji_audio_test_key(FAQIUJI_AUDIO_KEY_E action)
-{
-    return send(AUDIO_TEST_KEY, (UINT8_T)action);
 }
 
 VOID_T faqiuji_audio_record_request_stop(VOID_T) { (VOID_T)faqiuji_audio_record_stop(); }

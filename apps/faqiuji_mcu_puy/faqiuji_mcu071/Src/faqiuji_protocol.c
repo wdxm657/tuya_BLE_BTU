@@ -36,6 +36,12 @@ typedef struct
 
 static FAQIUJI_PROTOCOL_CTX_T sg_protocol;
 static uint8_t sg_event_seq;
+static FAQIUJI_USER_CONFIG_T sg_config = {20U, 20U, 0U, 0U, 1U, 0U, 100U};
+
+const FAQIUJI_USER_CONFIG_T *faqiuji_protocol_user_config(void)
+{
+  return &sg_config;
+}
 
 static uint8_t faqiuji_protocol_next_seq(void)
 {
@@ -70,6 +76,38 @@ static void faqiuji_protocol_reply(uint8_t cmd, uint8_t seq,
   uint8_t payload[1] = {(uint8_t)status};
   faqiuji_protocol_send((uint8_t)(cmd | FAQIUJI_RESPONSE_FLAG),
                         seq, payload, sizeof(payload));
+}
+
+static FAQIUJI_STATUS_E faqiuji_protocol_config_sync(const FAQIUJI_FRAME_T *frame)
+{
+  FAQIUJI_USER_CONFIG_T config = sg_config;
+  const uint8_t *p = frame->payload;
+
+  if (frame->len != 7U && frame->len != 8U && frame->len != 10U)
+    return FAQIUJI_STATUS_BAD_LENGTH;
+  config.enabled = p[1];
+  config.mode = p[2];
+  config.max_count = (uint16_t)p[3] | ((uint16_t)p[4] << 8U);
+  config.standby_min = (uint16_t)p[5] | ((uint16_t)p[6] << 8U);
+  if (frame->len >= 8U) config.motor_speed = p[7];
+  if (frame->len == 10U) {
+    config.sound_mode = p[8];
+    config.volume = p[9];
+  }
+  if (p[0] != FAQIUJI_CONFIG_SYNC_VERSION || config.enabled > 1U ||
+      config.mode > 2U || config.max_count < 10U || config.max_count > 90U ||
+      config.standby_min < 10U || config.standby_min > 30U ||
+      config.motor_speed < 1U || config.motor_speed > 100U ||
+      config.sound_mode > 1U || config.volume < 1U || config.volume > 100U)
+    return FAQIUJI_STATUS_BAD_PAYLOAD;
+
+  sg_config = config;
+#ifdef FAQIUJI_ENABLE_LAUNCHER
+  faqiuji_device_set_config(config.mode, config.max_count, config.standby_min);
+  faqiuji_device_set_motor_speed(config.motor_speed);
+  faqiuji_device_set_enabled(config.enabled);
+#endif
+  return FAQIUJI_STATUS_OK;
 }
 
 static void faqiuji_protocol_handle_frame(void)
@@ -156,45 +194,19 @@ static void faqiuji_protocol_handle_frame(void)
       faqiuji_protocol_reply(frame->cmd, frame->seq, (FAQIUJI_STATUS_E)status);
       break;
 
+#endif
     case FAQIUJI_CMD_CONFIG_SYNC:
-      {
-        uint16_t max_count = 0U;
-        uint16_t standby_min = 0U;
-
-        if (frame->len != 7U && frame->len != 8U) {
-          status = FAQIUJI_STATUS_BAD_LENGTH;
-        } else if (frame->payload[0] != FAQIUJI_CONFIG_SYNC_VERSION ||
-                   frame->payload[1] > 1U ||
-                   frame->payload[2] > 2U ||
-                   (frame->len == 8U &&
-                    (frame->payload[7] < 1U || frame->payload[7] > 100U))) {
-          status = FAQIUJI_STATUS_BAD_PAYLOAD;
-        } else {
-          max_count = (uint16_t)frame->payload[3] |
-                      ((uint16_t)frame->payload[4] << 8U);
-          standby_min = (uint16_t)frame->payload[5] |
-                        ((uint16_t)frame->payload[6] << 8U);
-          faqiuji_device_set_config(frame->payload[2], max_count,
-                                    standby_min);
-          if (frame->len == 8U) {
-            faqiuji_device_set_motor_speed(frame->payload[7]);
-          }
-          faqiuji_device_set_enabled(frame->payload[1]);
-        }
-
+      status = faqiuji_protocol_config_sync(frame);
+      faqiuji_protocol_reply(frame->cmd, frame->seq, (FAQIUJI_STATUS_E)status);
+      if (status == FAQIUJI_STATUS_OK) {
         faqiuji_protocol_debug_string(
-            "CMD CONFIG_SYNC ver=%u en=%u mode=%u max=%u standby=%u speed=%u status=%u",
-            frame->len > 0U ? frame->payload[0] : 0U,
-            frame->len > 1U ? frame->payload[1] : 0U,
-            frame->len > 2U ? frame->payload[2] : 0U,
-            max_count, standby_min,
-            frame->len > 7U ? frame->payload[7] : 1U, status);
-        faqiuji_protocol_reply(frame->cmd, frame->seq,
-                               (FAQIUJI_STATUS_E)status);
+            "CMD CONFIG_SYNC en=%u mode=%u n=%u min=%u speed=%u sound=%u vol=%u",
+            sg_config.enabled, sg_config.mode, sg_config.max_count,
+            sg_config.standby_min, sg_config.motor_speed,
+            sg_config.sound_mode, sg_config.volume);
       }
       break;
 
-#endif
     default:
       if ((frame->cmd & FAQIUJI_RESPONSE_FLAG) != 0U) break;
       faqiuji_protocol_debug_string("CMD UNKNOWN cmd=0x%02X len=%u",
@@ -234,6 +246,11 @@ void faqiuji_protocol_init(UART_HandleTypeDef *huart)
   sg_protocol.huart = huart;
   sg_protocol.state = FAQIUJI_RX_WAIT_HEAD;
   sg_event_seq = 0U;
+}
+
+void faqiuji_protocol_ready(void)
+{
+  faqiuji_protocol_send(FAQIUJI_CMD_READY, faqiuji_protocol_next_seq(), NULL, 0U);
 }
 
 void faqiuji_protocol_input(uint8_t value)
@@ -322,9 +339,7 @@ void faqiuji_protocol_send(uint8_t cmd, uint8_t seq,
   tx[5U + len] = (uint8_t)crc;
   tx[6U + len] = (uint8_t)(crc >> 8U);
 
-  (void)HAL_UART_Transmit(sg_protocol.huart, tx, (uint16_t)(7U + len),
-                          100U);
-
+  (void)HAL_UART_Transmit(sg_protocol.huart, tx, (uint16_t)(7U + len), 100U);
 }
 
 void faqiuji_protocol_key_event(uint8_t pressed)

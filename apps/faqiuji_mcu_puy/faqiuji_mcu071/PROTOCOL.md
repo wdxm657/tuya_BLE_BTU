@@ -1,7 +1,9 @@
 # 发球机控制串口协议
 
-串口参数：`115200 8N1`，控制单片机使用 `PB8/USART1_TX` 和
-`PB9/USART1_RX`。
+PUYA 通信为 `115200 8N1`。TUYA `PD3/TX` 接 F071 `PB7/USART1_RX`，
+TUYA `PA0/RX` 接 F071 `PB6/USART1_TX`。TUYA 在 `board.h` 选择 UART0 用途：
+`SHOUQUAN=0` 使用上述 PUYA 引脚；`SHOUQUAN=1` 使用 `PB1/PB7` 和
+`9600 8N1` 做产测授权，不与 PUYA 通信。两种固件都支持按键长按 3 秒解绑。
 
 ## 帧格式
 
@@ -19,10 +21,11 @@ CRC 为 Modbus/IBM CRC16，初值 `0xFFFF`，多项式 `0xA001`，校验范围�
 | `0x01` PING | 空 | `0x81` | `STATUS` |
 | `0x14` CONFIG_SET | `mode, max_count_lo, max_count_hi, standby_min_lo, standby_min_hi` | `0x94` | `STATUS` |
 | `0x15` CONTROL_SET | `enabled` | `0x95` | `STATUS` |
-| `0x16` CONFIG_SYNC | `version, enabled, mode, max_count_lo, max_count_hi, standby_min_lo, standby_min_hi` | `0x96` | `STATUS` |
+| `0x16` CONFIG_SYNC | `version, enabled, mode, max_count_lo, max_count_hi, standby_min_lo, standby_min_hi, motor_speed, sound_mode, volume` | `0x96` | `STATUS` |
 | `0x20` KEY_EVENT | `pressed` | 无 | 按键状态变化主动上报 |
 | `0x21` STATUS_EVENT | `event_type, event_data...` | 无 | 传感器/工作状态主动上报 |
 | `0x22` DEBUG_STRING | UTF-8/ASCII 字符串字节 | 无 | PUYA 端调试文本主动上报 |
+| `0x24` READY | 空 | 无 | F071 启动后通知 TUYA 重新下发配置 |
 | `0x30` OTA_INFO | 空 | `0xB0` | 查询运行槽、备用槽和 OTA 状态 |
 | `0x31` OTA_BEGIN | `base:u32, size:u32, crc32:u32, version:u32` | `0xB1` | 开始备用槽更新 |
 | `0x32` OTA_DATA | `offset:u32, bytes...` | `0xB2` | 顺序写入数据，最多 60 字节 |
@@ -38,8 +41,10 @@ CRC 为 Modbus/IBM CRC16，初值 `0xFFFF`，多项式 `0xA001`，校验范围�
 `CONFIG_SET` 的模式值为：`0=固定10米`、`1=固定20米`、`2=随机3-20米`。
 随机距离由 PUYA 控制单片机本地计算，TUYA 端只下发模式。
 
-`CONFIG_SYNC` 用于TUYA与PUYA建立通信后的全量配置同步。当前版本字段为
-`0x01`，后续新增连接初始化配置时可在该版本协议中继续扩展。
+`CONFIG_SYNC` 版本字段为 `0x01`，新 TUYA 固件发送 10 字节；F071 仍接收
+旧的 7/8 字节配置。TUYA 持久化用户配置，F071 仅在 RAM 中保存副本，
+读取、校验并更新后以同一 `SEQ` 返回状态。无回执或忙最多尝试三次；
+收到失败状态（非忙）直接停止本轮。录音和试听是操作命令，不随配置恢复。
 
 `DEBUG_STRING` 由 PUYA 端调用 `faqiuji_protocol_debug_string()` 发送，支持
 `%d`、`%u`、`%x`、`%s`、`%f` 和精度控制等 `printf` 格式，例如：

@@ -70,6 +70,7 @@ int main(void)
   HAL_NVIC_EnableIRQ(USART1_IRQn);
   USART1->CR1 |= USART_CR1_RXNEIE;
   faqiuji_audio_init();
+  faqiuji_protocol_ready();
   for (;;) {
     unsigned budget = 96U;
     while (rx_tail != rx_head && budget-- != 0U) {

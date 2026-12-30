@@ -13,6 +13,7 @@ extern "C" {
 #define FAQIUJI_MCU_MAX_PAYLOAD      64
 #define FAQIUJI_MCU_RESPONSE_FLAG    0x80
 #define FAQIUJI_MCU_CONFIG_SYNC_VERSION 0x01
+#define FAQIUJI_MCU_STATUS_UNKNOWN_CMD 0x03U
 #define FAQIUJI_MCU_OTA_DATA_MAX     60U
 #define FAQIUJI_MCU_OTA_PROTOCOL_VERSION 2U
 #define FAQIUJI_MCU_OTA_EXEC_BASE    0x08004000UL
@@ -30,6 +31,7 @@ typedef enum {
     FAQIUJI_MCU_CMD_STATUS_EVENT = 0x21,
     FAQIUJI_MCU_CMD_DEBUG_STRING = 0x22,
     FAQIUJI_MCU_CMD_AUDIO_STATE = 0x23,
+    FAQIUJI_MCU_CMD_READY = 0x24,
     FAQIUJI_MCU_CMD_OTA_INFO = 0x30,
     FAQIUJI_MCU_CMD_OTA_BEGIN = 0x31,
     FAQIUJI_MCU_CMD_OTA_DATA = 0x32,
@@ -78,14 +80,12 @@ OPERATE_RET faqiuji_mcu_send_wait_response(UINT8_T cmd,
                                            UINT8_T len,
                                            FAQIUJI_MCU_FRAME_T *response,
                                            UINT32_T timeout_ms);
-OPERATE_RET faqiuji_mcu_config_set(UINT8_T mode, UINT16_T max_count,
-                                    UINT16_T standby_min);
-OPERATE_RET faqiuji_mcu_control_set(BOOL_T enabled);
+VOID_T faqiuji_mcu_request_config_sync(VOID_T);
 OPERATE_RET faqiuji_mcu_config_sync(BOOL_T enabled, UINT8_T mode,
                                     UINT16_T max_count,
                                     UINT16_T standby_min,
-                                    UINT8_T motor_speed);
-OPERATE_RET faqiuji_mcu_duty_set(UINT8_T motor_speed);
+                                    UINT8_T motor_speed, UINT8_T sound_mode,
+                                    UINT8_T volume);
 
 #ifdef __cplusplus
 }

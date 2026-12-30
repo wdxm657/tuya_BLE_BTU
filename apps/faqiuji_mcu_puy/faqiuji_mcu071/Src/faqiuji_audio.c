@@ -12,21 +12,16 @@
 #define USER_FILE 2U
 #define PRESET_FILE 3U
 #define PWM_PLAYBACK_VOLUME_PERCENT 50
-#define PWM_CYCLES_PER_SAMPLE 8U
 #define PWM_DMA_HALF 1024U
 
 enum { IDLE, RECORDING, PLAYING, CLEARING };
-enum { TEST_OFF = 0, TEST_VOLUME_50 = 4, TEST_VOLUME_35, TEST_VOLUME_25 };
 enum { PLAY_OK, PLAY_OPEN, PLAY_FLASH_READ, PLAY_DMA_TRANSFER, PLAY_DMA_LATE };
-enum { KEY_TOGGLE_TEST, KEY_SHORT, KEY_PRESET };
-static volatile uint8_t state;
+static uint8_t state;
 static uint8_t file, repeat, next_repeat, next_file = 0xFFU;
-static uint8_t test_step, test_active;
-static uint32_t test_started_at;
 static uint8_t pwm_error;
-static volatile uint32_t pwm_irq_overruns;
 static uint16_t pwm_dma_buffer[2U * PWM_DMA_HALF];
-static uint32_t dma_cycles;
+static uint32_t dma_cycles, dma_total_cycles, sample_phase, sample_remainder;
+static uint16_t sample_cycles, cycles_left, sample_duty;
 static volatile uint8_t playback_error;
 static uint32_t rate, count, loaded, gap, clear_sector, clear_at;
 static uint16_t ring[RING_SIZE];
@@ -49,11 +44,8 @@ static void stop_pwm_dma(void)
 
 static void mute(void)
 {
-  TIM6->CR1 = 0U;
   running = 0U;
   stop_pwm_dma();
-  test_active = 0U;
-  TIM17->CCR1 = PWM_PERIOD / 2U;
   amp(GPIO_PIN_RESET);
   TIM17->CCR1 = 0U;
 }
@@ -66,7 +58,6 @@ void faqiuji_audio_init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
   __HAL_RCC_GPIOF_CLK_ENABLE();
   __HAL_RCC_TIM17_CLK_ENABLE();
-  __HAL_RCC_TIM6_CLK_ENABLE();
   __HAL_RCC_DMA_CLK_ENABLE();
   amp(GPIO_PIN_RESET);
   gpio.Mode = GPIO_MODE_OUTPUT_PP;
@@ -86,8 +77,6 @@ void faqiuji_audio_init(void)
   TIM17->BDTR = TIM_BDTR_MOE;
   TIM17->EGR = TIM_EGR_UG;
   TIM17->CR1 = TIM_CR1_CEN;
-  HAL_NVIC_SetPriority(TIM6_LPTIM1_DAC_IRQn, 1U, 0U);
-  HAL_NVIC_EnableIRQ(TIM6_LPTIM1_DAC_IRQn);
   HAL_NVIC_SetPriority(DMA1_Channel1_IRQn, 0U, 0U);
   HAL_NVIC_EnableIRQ(DMA1_Channel1_IRQn);
   id = audio_nor_init();
@@ -97,30 +86,6 @@ void faqiuji_audio_init(void)
 void faqiuji_audio_report(void)
 {
   faqiuji_protocol_audio_state(state == RECORDING ? 1U : state == PLAYING ? 2U : 0U, file);
-}
-
-static __forceinline void output_sample(void)
-{
-  if (!running) return;
-  if (tail != head) {
-    uint16_t duty = ring[tail & (RING_SIZE - 1U)];
-    ++tail;
-    TIM17->CCR1 = duty >> 8U;
-  } else {
-    TIM17->CCR1 = PWM_PERIOD / 2U;
-    TIM6->CR1 = 0U;
-    TIM17->DIER = 0U;
-    underrun = !exhausted;
-    running = 0U;
-  }
-}
-
-void faqiuji_audio_sample_irq(void)
-{
-  if (!(TIM6->SR & TIM_SR_UIF)) return;
-  TIM6->SR = 0U;
-  output_sample();
-  if (TIM6->SR & TIM_SR_UIF) ++pwm_irq_overruns;
 }
 
 static int open_file(void)
@@ -144,18 +109,10 @@ static int open_file(void)
   return 1;
 }
 
-static unsigned playback_volume(void)
-{
-  if (test_active == TEST_VOLUME_35) return 35U;
-  if (test_active == TEST_VOLUME_25) return 25U;
-  return PWM_PLAYBACK_VOLUME_PERCENT;
-}
-
 static int fill(void)
 {
   unsigned n = (unsigned)(count - loaded), i;
   uint32_t write = head;
-  int32_t volume = (int32_t)playback_volume();
   if (n > 128U) n = 128U;
   if (n == 0U) return 1;
   if (head - tail > RING_SIZE - n) return 1;
@@ -173,7 +130,7 @@ static int fill(void)
     }
     else pcm = ((int32_t)*(const uint8_t *)(PRESET_BASE + 16U + loaded + i) - 128) * 256;
     if (edge < 128U) pcm = pcm * (int32_t)edge / 128;
-    pcm = pcm * volume / 100;
+    pcm = pcm * PWM_PLAYBACK_VOLUME_PERCENT / 100;
     ring[write++ & (RING_SIZE - 1U)] = (uint16_t)(((pcm + 32768) * PWM_PERIOD) >> 8U);
   }
   loaded += n;
@@ -185,18 +142,32 @@ static int fill(void)
 
 static int pwm_dma_refill(uint16_t *out)
 {
-  unsigned i, j;
-  for (i = 0U; i < PWM_DMA_HALF; i += PWM_CYCLES_PER_SAMPLE) {
-    uint16_t duty = (PWM_PERIOD / 2U) << 8U;
-    if (tail < count) {
+  unsigned space = PWM_DMA_HALF;
+  while (space != 0U) {
+    unsigned chunk, i;
+    if (cycles_left == 0U) {
+      if (tail == count) {
+        for (i = 0U; i < space; ++i) *out++ = PWM_PERIOD / 2U;
+        break;
+      }
       if (tail == head) { underrun = 1U; return 0; }
-      duty = ring[tail++ & (RING_SIZE - 1U)];
+      sample_duty = ring[tail++ & (RING_SIZE - 1U)];
+      cycles_left = sample_cycles;
+      /* 16 kHz alternates 7/8 carrier cycles; 15,625 Hz always uses 8. */
+      sample_phase += sample_remainder;
+      if (sample_phase >= rate) {
+        sample_phase -= rate;
+        ++cycles_left;
+      }
     }
-    for (j = 0U; j < PWM_CYCLES_PER_SAMPLE; ++j) {
-      uint16_t step = duty + pwm_error;
+    chunk = cycles_left < space ? cycles_left : space;
+    for (i = 0U; i < chunk; ++i) {
+      uint16_t step = sample_duty + pwm_error;
       pwm_error = (uint8_t)step;
-      out[i + j] = step >> 8U;
+      *out++ = step >> 8U;
     }
+    space -= chunk;
+    cycles_left -= chunk;
   }
   __DMB();
   return 1;
@@ -205,8 +176,13 @@ static int pwm_dma_refill(uint16_t *out)
 static int pwm_dma_start(void)
 {
   DMA_HandleTypeDef map = {0};
+  uint32_t carrier_rate = HAL_RCC_GetPCLK1Freq() / PWM_PERIOD;
   stop_pwm_dma();
   dma_cycles = 0U;
+  sample_phase = cycles_left = pwm_error = 0U;
+  sample_cycles = (uint16_t)(carrier_rate / rate);
+  sample_remainder = carrier_rate % rate;
+  dma_total_cycles = count * sample_cycles + count * sample_remainder / rate;
   if (!pwm_dma_refill(pwm_dma_buffer) ||
       !pwm_dma_refill(pwm_dma_buffer + PWM_DMA_HALF)) return 0;
   map.Instance = DMA1_Channel1;
@@ -235,7 +211,7 @@ void DMA1_Channel1_IRQHandler(void)
   DMA1->IFCR = expected == DMA_ISR_HTIF1 ? DMA_IFCR_CHTIF1 : DMA_IFCR_CTCIF1;
   dma_cycles += PWM_DMA_HALF;
   /* One extra cycle is required for the final DMA write to latch. */
-  if (dma_cycles > count * PWM_CYCLES_PER_SAMPLE) goto stop;
+  if (dma_cycles > dma_total_cycles) goto stop;
   /* Only copy/quantize RAM here; SPI reads stay in the main loop. */
   if (!pwm_dma_refill(pwm_dma_buffer + (expected == DMA_ISR_HTIF1 ? 0U : PWM_DMA_HALF)))
     goto stop;
@@ -259,47 +235,6 @@ static void start(uint8_t id, uint8_t loop)
   state = PLAYING;
 }
 
-static void start_sample_timer(uint32_t sample_rate)
-{
-  TIM6->PSC = 0U;
-  TIM6->ARR = HAL_RCC_GetPCLK1Freq() / sample_rate - 1U;
-  TIM6->EGR = TIM_EGR_UG;
-  TIM6->SR = 0U;
-  HAL_NVIC_ClearPendingIRQ(TIM6_LPTIM1_DAC_IRQn);
-  TIM6->DIER = TIM_DIER_UIE;
-  running = 1U;
-  TIM6->CR1 = TIM_CR1_CEN;
-}
-
-static void start_test(uint8_t step)
-{
-  start(USER_FILE, 0U);
-  test_step = test_active = step;
-}
-
-static uint8_t test_key(uint8_t key)
-{
-  switch (key) {
-    case KEY_SHORT:
-      if (test_step == TEST_OFF) return faqiuji_audio_command(7U, USER_FILE);
-      if (state == RECORDING || state == CLEARING) return FAQIUJI_STATUS_BUSY;
-      start_test(test_step == TEST_VOLUME_25 ? TEST_VOLUME_50 : test_step + 1U);
-      break;
-    case KEY_PRESET:
-      if (test_step == TEST_OFF) return faqiuji_audio_command(8U, 0U);
-      break;
-    case KEY_TOGGLE_TEST:
-      if (state == RECORDING || state == CLEARING) return FAQIUJI_STATUS_BUSY;
-      if (test_step != TEST_OFF) {
-        test_step = TEST_OFF;
-        start(PRESET_FILE, 1U);
-      } else start_test(TEST_VOLUME_50);
-      break;
-    default: return FAQIUJI_STATUS_BAD_PAYLOAD;
-  }
-  return FAQIUJI_STATUS_OK;
-}
-
 uint8_t faqiuji_audio_command(uint8_t command, uint8_t value)
 {
   switch (command) {
@@ -313,7 +248,8 @@ uint8_t faqiuji_audio_command(uint8_t command, uint8_t value)
       if (state == RECORDING) { next_file = 0xFFU; faqiuji_record_request_stop(); }
       break;
     case 3U: case 8U:
-      if (command == 3U && value != USER_FILE) return FAQIUJI_STATUS_BAD_PAYLOAD;
+      /* Both factory DP selections use the one currently provisioned preset. */
+      if (command == 3U && value > PRESET_FILE) return FAQIUJI_STATUS_BAD_PAYLOAD;
       if (state == CLEARING) return FAQIUJI_STATUS_BUSY;
       if (command == 8U) value = PRESET_FILE;
       if (state == RECORDING) {
@@ -334,7 +270,6 @@ uint8_t faqiuji_audio_command(uint8_t command, uint8_t value)
     case 6U:
       if (state == RECORDING || state == CLEARING) return FAQIUJI_STATUS_BUSY;
       mute(); state = CLEARING; clear_sector = AUDIO_NOR_BASE; clear_at = HAL_GetTick(); break;
-    case 9U: return test_key(value);
     default: return FAQIUJI_STATUS_UNKNOWN_CMD;
   }
   return FAQIUJI_STATUS_OK;
@@ -356,30 +291,17 @@ void faqiuji_audio_poll(void)
       if ((int32_t)(HAL_GetTick() - gap) < 0) return;
       playback_error = PLAY_OK;
       if (!open_file()) { playback_error = PLAY_OPEN; goto play_error; }
-      while (!exhausted && head < (test_active ? RING_SIZE : 512U))
+      while (!exhausted && head < RING_SIZE)
         if (!fill()) goto play_error;
-      pwm_error = 0U;
-      pwm_irq_overruns = 0U;
-      if (test_active)
-        faqiuji_protocol_debug_string("PWM test %u: DMA x8 vol=%u%% n=%lu", test_active,
-            playback_volume(),
-            (unsigned long)count);
-      else faqiuji_protocol_debug_string("PWM: file=%u rate=%lu samples=%lu", file,
-                 (unsigned long)rate, (unsigned long)count);
+      faqiuji_protocol_debug_string("PWM DMA: file=%u rate=%lu n=%lu", file,
+          (unsigned long)rate, (unsigned long)count);
       TIM17->CCR1 = PWM_PERIOD / 2U;
       amp(GPIO_PIN_SET);
-      test_started_at = HAL_GetTick();
-      if (test_active) {
-        if (!pwm_dma_start()) goto play_error;
-      } else start_sample_timer(rate);
+      if (!pwm_dma_start()) goto play_error;
     } else if (running) {
       if (!fill()) goto play_error;
     } else {
       if (underrun || playback_error != PLAY_OK) goto play_error;
-      if (test_active)
-        faqiuji_protocol_debug_string("PWM test %u done: ms=%lu n=%lu irq_late=%lu",
-            test_active, (unsigned long)(HAL_GetTick() - test_started_at),
-            (unsigned long)tail, (unsigned long)pwm_irq_overruns);
       mute();
       if (repeat) { rate = 0U; gap = HAL_GetTick() + 2000U; }
       else { state = IDLE; faqiuji_audio_report(); }
@@ -401,10 +323,9 @@ void faqiuji_audio_poll(void)
 play_error:
   {
     static const char * const errors[] = {"buffer", "open", "flash-read", "dma-transfer", "dma-late"};
-    uint8_t step = test_active;
     mute(); state = IDLE;
-    faqiuji_protocol_debug_string("PWM fail: test=%u %s n=%lu underrun=%u",
-        step, errors[playback_error], (unsigned long)tail, underrun);
+    faqiuji_protocol_debug_string("PWM fail: file=%u %s n=%lu underrun=%u",
+        file, errors[playback_error], (unsigned long)tail, underrun);
   }
   faqiuji_audio_report();
   return;

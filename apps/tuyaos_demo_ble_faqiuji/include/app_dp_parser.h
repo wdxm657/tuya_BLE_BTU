@@ -46,7 +46,6 @@ OPERATE_RET app_dp_report_log(CONST CHAR_T *text);
 OPERATE_RET app_dp_report_logf(CONST CHAR_T *format, ...);
 VOID_T app_dp_report_all(VOID_T);
 OPERATE_RET app_dp_load_persistent(VOID_T);
-OPERATE_RET app_dp_save_persistent(VOID_T);
 OPERATE_RET app_dp_reset_to_defaults(VOID_T);
 OPERATE_RET app_dp_sync_to_mcu(VOID_T);
 VOID_T app_dp_process_audio_events(VOID_T);

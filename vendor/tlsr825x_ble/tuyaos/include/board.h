@@ -226,7 +226,13 @@ extern unsigned int ota_program_offset;
 #define LED_BT_B TUYA_GPIO_NUM_28  // 蓝牙指示灯蓝色 PD4
 #define LED_R TUYA_GPIO_NUM_31  // 其他指示灯红色 PD7
 #define LED_G TUYA_GPIO_NUM_17  // 其他指示灯绿色 PC1
-// 涂鸦SDK不支持，需参考SDK单独实现这个串口,即SHOUQUAN宏定义的串口接收发送需要使用这个串口
+#ifndef SHOUQUAN
+#define SHOUQUAN 0  // 0: PUYA communication; 1: factory authorization.
+#endif
+#if (SHOUQUAN != 0) && (SHOUQUAN != 1)
+#error "SHOUQUAN must be 0 or 1"
+#endif
+// Hardware UART0 alternate pins for PUYA communication.
 #define UART_TX TUYA_GPIO_NUM_27  // 与PUYA通信串口 PD3
 #define UART_RX TUYA_GPIO_NUM_0   // 与PUYA通信串口 PA0
 

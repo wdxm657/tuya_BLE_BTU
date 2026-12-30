@@ -53,6 +53,7 @@ STATIC BOOL_T sg_sleep_audio_active;
 STATIC BOOL_T sg_sleep_audio_owner_pending;
 STATIC BOOL_T sg_sleep_audio_playing;
 STATIC BOOL_T sg_sleep_audio_retry;
+STATIC BOOL_T sg_user_preview_reported;
 STATIC UINT32_T sg_sleep_audio_retry_ms;
 STATIC UINT8_T sg_comfort_sound_file = FAQIUJI_AUDIO_FACTORY_SOUND_1;
 STATIC UINT8_T sg_battery_percent;
@@ -63,6 +64,7 @@ STATIC BOOL_T sg_battery_valid;
 STATIC BOOL_T sg_radar_valid;
 STATIC BOOL_T sg_work_valid;
 STATIC BOOL_T sg_fault_valid;
+STATIC BOOL_T sg_settings_stored;
 
 #define FAQIUJI_DP_FLASH_MAGIC       (0x46414A51UL)
 #define FAQIUJI_DP_FLASH_VERSION     (2U)
@@ -96,20 +98,35 @@ STATIC VOID_T app_dp_set_defaults(VOID_T)
     sg_comfort_sound_file = FAQIUJI_AUDIO_FACTORY_SOUND_1;
 }
 
-OPERATE_RET app_dp_save_persistent(VOID_T)
+STATIC VOID_T app_dp_capture_settings(faqiuji_dp_flash_data_t *data)
 {
-    faqiuji_dp_flash_data_t data = {0};
-    OPERATE_RET ret;
+    data->magic = FAQIUJI_DP_FLASH_MAGIC;
+    data->version = FAQIUJI_DP_FLASH_VERSION;
+    data->switch_enabled = sg_switch_enabled ? 1U : 0U;
+    data->launch_mode = sg_launch_mode;
+    data->sound_mode = sg_sound_mode;
+    data->auto_tease_count = sg_auto_tease_count;
+    data->standby_tease_min = sg_standby_tease_min;
+    data->motor_speed = sg_motor_speed;
+    data->volume = sg_volume;
+}
 
-    data.magic = FAQIUJI_DP_FLASH_MAGIC;
-    data.version = FAQIUJI_DP_FLASH_VERSION;
-    data.switch_enabled = sg_switch_enabled ? 1U : 0U;
-    data.launch_mode = sg_launch_mode;
-    data.sound_mode = sg_sound_mode;
-    data.auto_tease_count = sg_auto_tease_count;
-    data.standby_tease_min = sg_standby_tease_min;
-    data.motor_speed = sg_motor_speed;
-    data.volume = sg_volume;
+STATIC VOID_T app_dp_apply_settings(CONST faqiuji_dp_flash_data_t *data)
+{
+    sg_switch_enabled = data->switch_enabled != 0U;
+    sg_launch_mode = data->launch_mode;
+    sg_sound_mode = data->sound_mode;
+    sg_auto_tease_count = data->auto_tease_count;
+    sg_standby_tease_min = data->standby_tease_min;
+    sg_motor_speed = data->version == 1U ? 1U : data->motor_speed;
+    sg_volume = data->volume;
+    sg_comfort_sound_file = sg_sound_mode ? FAQIUJI_AUDIO_FACTORY_SOUND_2 :
+                                           FAQIUJI_AUDIO_FACTORY_SOUND_1;
+}
+
+STATIC OPERATE_RET app_dp_write_settings(CONST faqiuji_dp_flash_data_t *data)
+{
+    OPERATE_RET ret;
 
     ret = tal_flash_erase(USER_FLASH_ADDR_FAQIUJI,
                           FAQIUJI_DP_FLASH_ERASE_SIZE);
@@ -118,12 +135,39 @@ OPERATE_RET app_dp_save_persistent(VOID_T)
         return ret;
     }
     ret = tal_flash_write(USER_FLASH_ADDR_FAQIUJI,
-                          (CONST UCHAR_T *)&data, SIZEOF(data));
+                          (CONST UCHAR_T *)data, SIZEOF(*data));
+    sg_settings_stored = ret == OPRT_OK;
     TAL_PR_INFO("FAQIUJI config save ret=%d switch=%u mode=%u count=%u standby=%u sound=%u volume=%u speed=%u",
-                ret, data.switch_enabled, data.launch_mode,
-                data.auto_tease_count, data.standby_tease_min,
-                data.sound_mode, data.volume, data.motor_speed);
+                ret, data->switch_enabled, data->launch_mode,
+                data->auto_tease_count, data->standby_tease_min,
+                data->sound_mode, data->volume, data->motor_speed);
     return ret;
+}
+
+STATIC OPERATE_RET app_dp_update_setting(UINT8_T id, UINT16_T value)
+{
+    faqiuji_dp_flash_data_t old, next;
+    OPERATE_RET ret;
+
+    app_dp_capture_settings(&old);
+    next = old;
+    switch (id) {
+        case DP_ID_SWITCH: next.switch_enabled = (UINT8_T)value; break;
+        case DP_ID_MODE: next.launch_mode = (UINT8_T)value; break;
+        case DP_ID_SOUND_MODE: next.sound_mode = (UINT8_T)value; break;
+        case DP_ID_AUTO_TEASE_TIME: next.auto_tease_count = value; break;
+        case DP_ID_STANDBY_TEASE_TIME: next.standby_tease_min = value; break;
+        case DP_ID_MOTOR_SPEED: next.motor_speed = (UINT8_T)value; break;
+        case DP_ID_VOLUME: next.volume = (UINT8_T)value; break;
+        default: return OPRT_INVALID_PARM;
+    }
+    if (!sg_settings_stored || memcmp(&old, &next, sizeof(next)) != 0) {
+        ret = app_dp_write_settings(&next);
+        if (ret != OPRT_OK) return ret;
+        app_dp_apply_settings(&next);
+    }
+    faqiuji_mcu_request_config_sync();
+    return OPRT_OK;
 }
 
 OPERATE_RET app_dp_load_persistent(VOID_T)
@@ -132,6 +176,7 @@ OPERATE_RET app_dp_load_persistent(VOID_T)
     OPERATE_RET ret;
 
     app_dp_set_defaults();
+    sg_settings_stored = FALSE;
     ret = tal_flash_read(USER_FLASH_ADDR_FAQIUJI,
                          (UCHAR_T *)&data, SIZEOF(data));
     if (ret != OPRT_OK ||
@@ -152,17 +197,8 @@ OPERATE_RET app_dp_load_persistent(VOID_T)
         return OPRT_OK;
     }
 
-    sg_switch_enabled = data.switch_enabled ? TRUE : FALSE;
-    sg_launch_mode = data.launch_mode;
-    sg_sound_mode = data.sound_mode;
-    sg_auto_tease_count = data.auto_tease_count;
-    sg_standby_tease_min = data.standby_tease_min;
-    sg_motor_speed = data.version == 1U ? 1U : data.motor_speed;
-    sg_volume = data.volume;
-    sg_comfort_sound_file = sg_sound_mode ?
-                            FAQIUJI_AUDIO_FACTORY_SOUND_2 :
-                            FAQIUJI_AUDIO_FACTORY_SOUND_1;
-    faqiuji_audio_set_volume(sg_volume);
+    app_dp_apply_settings(&data);
+    sg_settings_stored = TRUE;
     TAL_PR_INFO("FAQIUJI config restored: switch=%u mode=%u count=%u standby=%u sound=%u volume=%u speed=%u",
                 sg_switch_enabled, sg_launch_mode, sg_auto_tease_count,
                 sg_standby_tease_min, sg_sound_mode, sg_volume, sg_motor_speed);
@@ -171,57 +207,61 @@ OPERATE_RET app_dp_load_persistent(VOID_T)
 
 OPERATE_RET app_dp_sync_to_mcu(VOID_T)
 {
-    OPERATE_RET ret;
-
-    ret = faqiuji_mcu_config_sync(sg_switch_enabled, sg_launch_mode,
-                                  sg_auto_tease_count,
-                                  sg_standby_tease_min,
-                                  sg_motor_speed);
-    if (ret == OPRT_OK) {
-        TAL_PR_INFO("FAQIUJI config sync sent to MCU");
-    }
-    return ret;
+    return faqiuji_mcu_config_sync(sg_switch_enabled, sg_launch_mode,
+                                   sg_auto_tease_count, sg_standby_tease_min,
+                                   sg_motor_speed, sg_sound_mode, sg_volume);
 }
 
 OPERATE_RET app_dp_reset_to_defaults(VOID_T)
 {
     OPERATE_RET ret;
     OPERATE_RET sync_ret;
+    faqiuji_dp_flash_data_t previous, defaults;
 
-    app_dp_set_work_state(FAQIUJI_MCU_WORK_STOPPED);
+    app_dp_capture_settings(&previous);
     app_dp_set_defaults();
-    (VOID_T)faqiuji_audio_set_volume(sg_volume);
+    app_dp_capture_settings(&defaults);
+    ret = app_dp_write_settings(&defaults);
+    if (ret != OPRT_OK) {
+        app_dp_apply_settings(&previous);
+        return ret;
+    }
+    app_dp_set_work_state(FAQIUJI_MCU_WORK_STOPPED);
     sg_work_state = FAQIUJI_MCU_WORK_STOPPED;
     sg_work_valid = FALSE;
     sg_fault_valid = FALSE;
 
     /* Turn the PUYA motor off before the multi-sector erase. */
+    faqiuji_mcu_request_config_sync();
     sync_ret = app_dp_sync_to_mcu();
     ret = faqiuji_audio_clear_recording();
     if (ret != OPRT_OK) {
         TAL_PR_ERR("FACTORY RESET: clear recording failed=%d", ret);
         return ret;
     }
-    TAL_PR_INFO("FACTORY RESET: user recording erased");
-    ret = app_dp_save_persistent();
-    TAL_PR_INFO("FACTORY RESET: defaults saved=%d mcu_sync=%d",
-                ret, sync_ret);
-    return ret != OPRT_OK ? ret : sync_ret;
+    TAL_PR_INFO("FACTORY RESET: defaults saved; recording clear queued");
+    return sync_ret;
 }
 
 #define FAQIUJI_SLEEP_AUDIO_RETRY_MS 1000UL
 
 STATIC BOOL_T app_dp_is_true(CONST UINT8_T *data, UINT16_T len)
 {
-    return (len > 0 && (data[0] == 1 || data[0] == '1' ||
-                        data[0] == 't' || data[0] == 'T'));
+    return len == DT_BOOL_LEN && data[0] == 1U;
 }
 
-STATIC UINT8_T app_sound_mode_to_file(CONST UINT8_T *data, UINT16_T len)
+STATIC VOID_T app_dp_encode_value(UINT8_T *data, UINT32_T value)
 {
-    if (len == 1 && data[0] == 1) return FAQIUJI_AUDIO_FACTORY_SOUND_2;
-    if (len >= 7 && memcmp(data, "sound_2", 7) == 0) return FAQIUJI_AUDIO_FACTORY_SOUND_2;
-    return FAQIUJI_AUDIO_FACTORY_SOUND_1;
+    data[0] = (UINT8_T)(value >> 24U);
+    data[1] = (UINT8_T)(value >> 16U);
+    data[2] = (UINT8_T)(value >> 8U);
+    data[3] = (UINT8_T)value;
+}
+
+STATIC BOOL_T app_dp_user_preview_playing(VOID_T)
+{
+    return !sg_sleep_audio_playing &&
+           faqiuji_audio_is_playing_file(FAQIUJI_AUDIO_USER_FILE_ID);
 }
 
 STATIC OPERATE_RET app_sleep_audio_start(VOID_T)
@@ -246,29 +286,6 @@ STATIC OPERATE_RET app_dp_stop_audio(VOID_T)
         sg_sleep_audio_playing = FALSE;
     }
     return ret;
-}
-
-STATIC UINT8_T app_mode_to_launch_mode(CONST UINT8_T *data, UINT16_T len)
-{
-    if (len == 1U && data[0] == 0U) {
-        return 0U;
-    }
-    if (len == 1U && data[0] == 1U) {
-        return 1U;
-    }
-    if (len == 1U && data[0] == 2U) {
-        return 2U;
-    }
-    if (len >= 6U && memcmp(data, "active", 6U) == 0) {
-        return 0U;
-    }
-    if (len >= 6U && memcmp(data, "simple", 6U) == 0) {
-        return 1U;
-    }
-    if (len >= 4U && memcmp(data, "mild", 4U) == 0) {
-        return 2U;
-    }
-    return 0xFFU;
 }
 
 STATIC OPERATE_RET app_audio_stop_recording_for_playback(VOID_T)
@@ -310,7 +327,7 @@ STATIC UINT8_T app_dp_type(UINT8_T dp_id)
 
 
 
-OPERATE_RET app_dp_parser(UINT8_T* buf, UINT32_T size)
+STATIC OPERATE_RET app_dp_parse_one(CONST UINT8_T *buf, UINT32_T size)
 {
     if (buf == NULL || size < 4 || size > sizeof(g_cmd)) {
         return OPRT_INVALID_PARM;
@@ -320,7 +337,14 @@ OPERATE_RET app_dp_parser(UINT8_T* buf, UINT32_T size)
     if (g_cmd.dp_data_len > size - 4 || g_cmd.dp_data_len > sizeof(g_cmd.dp_data)) {
         return OPRT_INVALID_PARM;
     }
-    memcpy(&g_rsp, &g_cmd, size);
+    if (g_cmd.dp_data_len != size - 4 ||
+        g_cmd.dp_type != app_dp_type(g_cmd.dp_id)) {
+        return OPRT_INVALID_PARM;
+    }
+    if (g_cmd.dp_type == DT_BOOL &&
+        (g_cmd.dp_data_len != DT_BOOL_LEN || g_cmd.dp_data[0] > 1U)) {
+        return OPRT_INVALID_PARM;
+    }
 
     // TAL_PR_HEXDUMP_INFO("dp_cmd", (VOID_T*)&g_cmd, (g_cmd.dp_data_len + 4));
     // TAL_PR_INFO("DP RX: id=%u type=%u len=%u first=0x%02x",
@@ -340,37 +364,24 @@ OPERATE_RET app_dp_parser(UINT8_T* buf, UINT32_T size)
             {
                 BOOL_T enabled = app_dp_is_true(g_cmd.dp_data,
                                                 g_cmd.dp_data_len);
-                sg_switch_enabled = enabled;
-                (VOID_T)app_dp_save_persistent();
-                OPERATE_RET ret = faqiuji_mcu_control_set(enabled);
-                TAL_PR_INFO("DP SWITCH: enabled=%d mcu_control_ret=%d",
-                            enabled, ret);
-                if (ret != OPRT_OK) {
-                    return ret;
-                }
+                OPERATE_RET ret = app_dp_update_setting(DP_ID_SWITCH, enabled ? 1U : 0U);
+                if (ret != OPRT_OK) return ret;
+                g_cmd.dp_data[0] = enabled ? 1U : 0U;
                 if (!enabled) {
                     app_dp_set_work_state(FAQIUJI_MCU_WORK_STOPPED);
                 }
             }
             break;
         case DP_ID_MODE: {
-            UINT8_T launch_mode = app_mode_to_launch_mode(g_cmd.dp_data,
-                                                            g_cmd.dp_data_len);
+            UINT8_T launch_mode = g_cmd.dp_data[0];
             OPERATE_RET ret;
-            if (launch_mode > 2U) {
+            if (g_cmd.dp_data_len != DT_ENUM_LEN || launch_mode > 2U) {
                 TAL_PR_ERR("DP MODE: unsupported value");
                 return OPRT_INVALID_PARM;
             }
-            sg_launch_mode = launch_mode;
-            (VOID_T)app_dp_save_persistent();
-            TAL_PR_INFO("DP MODE: configure launch mode=%u", launch_mode);
-            ret = faqiuji_mcu_config_set(sg_launch_mode,
-                                         sg_auto_tease_count,
-                                         sg_standby_tease_min);
-            TAL_PR_INFO("DP MODE: mcu_config_ret=%d", ret);
-            if (ret != OPRT_OK) {
-                return ret;
-            }
+            ret = app_dp_update_setting(DP_ID_MODE, launch_mode);
+            if (ret != OPRT_OK) return ret;
+            g_cmd.dp_data[0] = launch_mode;
             break;
         }
         case DP_ID_AUTO_TEASE_TIME: {
@@ -383,16 +394,9 @@ OPERATE_RET app_dp_parser(UINT8_T* buf, UINT32_T size)
                     g_cmd.dp_data[3];
             if (count < 10U) count = 10U;
             if (count > 90U) count = 90U;
-            sg_auto_tease_count = (UINT16_T)count;
-            (VOID_T)app_dp_save_persistent();
-            TAL_PR_INFO("DP AUTO_TEASE_TIME: count=%u", sg_auto_tease_count);
-            ret = faqiuji_mcu_config_set(sg_launch_mode,
-                                         sg_auto_tease_count,
-                                         sg_standby_tease_min);
-            TAL_PR_INFO("DP AUTO_TEASE_TIME: mcu_config_ret=%d", ret);
-            if (ret != OPRT_OK) {
-                return ret;
-            }
+            ret = app_dp_update_setting(DP_ID_AUTO_TEASE_TIME, (UINT16_T)count);
+            if (ret != OPRT_OK) return ret;
+            app_dp_encode_value(g_cmd.dp_data, count);
             break;
         }
         case DP_ID_STANDBY_TEASE_TIME: {
@@ -405,35 +409,30 @@ OPERATE_RET app_dp_parser(UINT8_T* buf, UINT32_T size)
                       g_cmd.dp_data[3];
             if (minutes < 10U) minutes = 10U;
             if (minutes > 30U) minutes = 30U;
-            sg_standby_tease_min = (UINT16_T)minutes;
-            (VOID_T)app_dp_save_persistent();
-            TAL_PR_INFO("DP STANDBY_TEASE_TIME: minutes=%u",
-                        sg_standby_tease_min);
-            ret = faqiuji_mcu_config_set(sg_launch_mode,
-                                         sg_auto_tease_count,
-                                         sg_standby_tease_min);
-            TAL_PR_INFO("DP STANDBY_TEASE_TIME: mcu_config_ret=%d", ret);
-            if (ret != OPRT_OK) {
-                return ret;
-            }
+            ret = app_dp_update_setting(DP_ID_STANDBY_TEASE_TIME, (UINT16_T)minutes);
+            if (ret != OPRT_OK) return ret;
+            app_dp_encode_value(g_cmd.dp_data, minutes);
             break;
         }
         case DP_ID_SOUND_MODE: {
             UINT8_T file_id;
             BOOL_T same_file;
-            OPERATE_RET audio_ret;
+            OPERATE_RET audio_ret = OPRT_OK;
+            OPERATE_RET ret;
 
+            if (g_cmd.dp_data_len != DT_ENUM_LEN || g_cmd.dp_data[0] > 1U) {
+                return OPRT_INVALID_PARM;
+            }
             TAL_PR_INFO("DP SOUND_MODE: len=%u type=%u first=%u",
                         g_cmd.dp_data_len, g_cmd.dp_type,
                         g_cmd.dp_data_len ? g_cmd.dp_data[0] : 0);
-            file_id = app_sound_mode_to_file(g_cmd.dp_data, g_cmd.dp_data_len);
+            ret = app_dp_update_setting(DP_ID_SOUND_MODE, g_cmd.dp_data[0]);
+            if (ret != OPRT_OK) return ret;
+            file_id = sg_comfort_sound_file;
             same_file = faqiuji_audio_is_playing_file(file_id);
             if (!sg_sleep_audio_active) {
-                (VOID_T)app_audio_stop_recording_for_playback();
+                audio_ret = app_audio_stop_recording_for_playback();
             }
-            sg_comfort_sound_file = file_id;
-            sg_sound_mode = (file_id == FAQIUJI_AUDIO_FACTORY_SOUND_2) ? 1U : 0U;
-            (VOID_T)app_dp_save_persistent();
 
             if (sg_sleep_audio_active) {
                 if (sg_sleep_audio_playing && !same_file &&
@@ -443,11 +442,13 @@ OPERATE_RET app_dp_parser(UINT8_T* buf, UINT32_T size)
                 }
                 break;
             }
-            if (faqiuji_audio_is_playing()) {
+            if (audio_ret != OPRT_OK) {
+                break;
+            }
+            if (same_file) {
                 audio_ret = app_dp_stop_audio();
                 TAL_PR_INFO("DP SOUND_MODE: stop playback ret=%d", audio_ret);
-            }
-            if (!same_file) {
+            } else {
                 audio_ret = faqiuji_audio_preview_start(file_id);
                 TAL_PR_INFO("DP SOUND_MODE: start file=%u ret=%d", file_id, audio_ret);
             }
@@ -465,12 +466,12 @@ OPERATE_RET app_dp_parser(UINT8_T* buf, UINT32_T size)
                 OPERATE_RET ret = OPRT_OK;
                 TAL_PR_INFO("DP SOUND: recording=%d", recording);
                 if (recording) {
-                    if (faqiuji_audio_is_playing()) {
-                        (VOID_T)app_dp_stop_audio();
-                    }
                     if (!faqiuji_audio_is_recording()) {
                         ret = faqiuji_audio_record_start(
                             FAQIUJI_AUDIO_USER_FILE_ID);
+                        if (ret == OPRT_OK) {
+                            sg_sleep_audio_playing = FALSE;
+                        }
                     }
                 } else {
                     faqiuji_audio_record_request_stop();
@@ -492,18 +493,15 @@ OPERATE_RET app_dp_parser(UINT8_T* buf, UINT32_T size)
             }
             if (app_dp_is_true(g_cmd.dp_data, g_cmd.dp_data_len)) {
                 OPERATE_RET play_ret = app_audio_stop_recording_for_playback();
-                if (faqiuji_audio_is_playing()) {
-                    (VOID_T)app_dp_stop_audio();
-                }
-                if (play_ret == OPRT_OK) {
+                if (play_ret == OPRT_OK && !app_dp_user_preview_playing()) {
                     play_ret = faqiuji_audio_play_start(FAQIUJI_AUDIO_USER_FILE_ID);
+                    if (play_ret == OPRT_OK) {
+                        sg_sleep_audio_playing = FALSE;
+                    }
                 }
                 TAL_PR_INFO("DP PLAY: start user recording file=%u ret=%d",
                             FAQIUJI_AUDIO_USER_FILE_ID, play_ret);
-                if (play_ret != OPRT_OK) {
-                    g_cmd.dp_data[0] = 0;
-                }
-            } else if (faqiuji_audio_is_playing()) {
+            } else if (app_dp_user_preview_playing()) {
                 OPERATE_RET stop_ret = app_dp_stop_audio();
                 TAL_PR_INFO("DP PLAY: stop playback ret=%d", stop_ret);
                 /* The command already reports false; consume the internal
@@ -512,10 +510,11 @@ OPERATE_RET app_dp_parser(UINT8_T* buf, UINT32_T size)
             } else {
                 TAL_PR_INFO("DP PLAY: already stopped");
             }
+            g_cmd.dp_data[0] = app_dp_user_preview_playing() ? 1U : 0U;
             break;
         case DP_ID_VOLUME: {
             UINT32_T volume;
-            UINT8_T volume_value;
+            OPERATE_RET ret;
             if (g_cmd.dp_data_len != DT_VALUE_LEN) {
                 TAL_PR_ERR("DP VOLUME: invalid data length=%u",
                            g_cmd.dp_data_len);
@@ -527,11 +526,9 @@ OPERATE_RET app_dp_parser(UINT8_T* buf, UINT32_T size)
             g_cmd.dp_data[3];
             if (volume < 1) volume = 1;
             if (volume > 100) volume = 100;
-            volume_value = (UINT8_T)volume;
-            sg_volume = volume_value;
-            (VOID_T)app_dp_save_persistent();
-            faqiuji_audio_set_volume(volume_value);
-            TAL_PR_INFO("DP VOLUME: volume=%u", volume_value);
+            ret = app_dp_update_setting(DP_ID_VOLUME, (UINT16_T)volume);
+            if (ret != OPRT_OK) return ret;
+            app_dp_encode_value(g_cmd.dp_data, volume);
             break;
         }
         case DP_ID_MOTOR_SPEED: {
@@ -553,28 +550,45 @@ OPERATE_RET app_dp_parser(UINT8_T* buf, UINT32_T size)
                            (unsigned long)motor_speed);
                 return OPRT_INVALID_PARM;
             }
-            if (sg_motor_speed != (UINT8_T)motor_speed) {
-                sg_motor_speed = (UINT8_T)motor_speed;
-                (VOID_T)app_dp_save_persistent();
-            }
-            ret = faqiuji_mcu_duty_set(sg_motor_speed);
-            TAL_PR_INFO("DP MOTOR_SPEED: speed=%u mcu_duty_ret=%d",
-                        sg_motor_speed, ret);
-            if (ret != OPRT_OK) {
-                return ret;
-            }
+            ret = app_dp_update_setting(DP_ID_MOTOR_SPEED, (UINT16_T)motor_speed);
+            if (ret != OPRT_OK) return ret;
             break;
         }
         default:
             TAL_PR_WARN("DP UNKNOWN: id=%u type=%u len=%u",
                         g_cmd.dp_id, g_cmd.dp_type, g_cmd.dp_data_len);
-            break;
+            return OPRT_INVALID_PARM;
     }
 
     /* 对 rw DP 回复确认上报 */
-    app_dp_report(g_cmd.dp_id, g_cmd.dp_data, g_cmd.dp_data_len);
+    return app_dp_report(g_cmd.dp_id, g_cmd.dp_data, g_cmd.dp_data_len);
+}
 
-    return OPRT_OK;
+OPERATE_RET app_dp_parser(UINT8_T *buf, UINT32_T size)
+{
+    OPERATE_RET result = OPRT_OK;
+
+    if (buf == NULL || size < 4U) {
+        return OPRT_INVALID_PARM;
+    }
+    while (size != 0U) {
+        UINT32_T item_size;
+        OPERATE_RET ret;
+        if (size < 4U) {
+            return OPRT_INVALID_PARM;
+        }
+        item_size = 4U + ((UINT32_T)buf[2] << 8U) + buf[3];
+        if (item_size > size) {
+            return OPRT_INVALID_PARM;
+        }
+        ret = app_dp_parse_one(buf, item_size);
+        if (result == OPRT_OK && ret != OPRT_OK) {
+            result = ret;
+        }
+        buf += item_size;
+        size -= item_size;
+    }
+    return result;
 }
 
 OPERATE_RET app_dp_report(UINT8_T dp_id, UINT8_T* buf, UINT32_T size)
@@ -624,7 +638,12 @@ OPERATE_RET app_dp_report(UINT8_T dp_id, UINT8_T* buf, UINT32_T size)
             if (size != DT_BOOL_LEN || buf[0] > 1U) {
                 return OPRT_INVALID_PARM;
             }
-            sg_switch_enabled = buf[0] ? TRUE : FALSE;
+            break;
+        case DP_ID_PLAY:
+            if (size != DT_BOOL_LEN || buf[0] > 1U) {
+                return OPRT_INVALID_PARM;
+            }
+            sg_user_preview_reported = buf[0] != 0U;
             break;
         default:
             break;
@@ -691,9 +710,11 @@ VOID_T app_dp_process_audio_events(VOID_T)
     if (faqiuji_audio_take_play_finished()) {
         if (sg_sleep_audio_playing) {
             sg_sleep_audio_playing = FALSE;
-        } else {
-            app_dp_report(DP_ID_PLAY, &value, DT_BOOL_LEN);
         }
+    }
+    if (app_dp_user_preview_playing() != sg_user_preview_reported) {
+        value = app_dp_user_preview_playing() ? 1U : 0U;
+        app_dp_report(DP_ID_PLAY, &value, DT_BOOL_LEN);
     }
 
     if (!sg_sleep_audio_active || sg_sleep_audio_playing ||
@@ -742,8 +763,7 @@ VOID_T app_dp_report_all(VOID_T)
         {DP_ID_MODE, sg_launch_mode, TRUE},
         {DP_ID_SOUND_MODE, sg_sound_mode, TRUE},
         {DP_ID_SOUND, faqiuji_audio_is_recording() ? 1U : 0U, TRUE},
-        {DP_ID_PLAY, (faqiuji_audio_is_playing() && !sg_sleep_audio_playing) ?
-                     1U : 0U, TRUE},
+        {DP_ID_PLAY, app_dp_user_preview_playing() ? 1U : 0U, TRUE},
         {DP_ID_VOLUME, sg_volume, TRUE},
         {DP_ID_BATTERY, sg_battery_percent, sg_battery_valid},
         {DP_ID_FAULT, sg_fault, sg_fault_valid},
@@ -780,4 +800,7 @@ VOID_T app_dp_report_all(VOID_T)
                                 DP_SEND_FOR_CLOUD_PANEL,
                                 DP_SEND_WITHOUT_RESPONSE, payload, length);
     TAL_PR_INFO("DP report all: len=%u ret=%d", length, ret);
+    if (ret == OPRT_OK) {
+        sg_user_preview_reported = app_dp_user_preview_playing();
+    }
 }

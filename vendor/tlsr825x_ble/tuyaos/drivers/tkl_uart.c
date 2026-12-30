@@ -24,7 +24,7 @@
 #define TKL_UART_PORT_NUM0      0
 #define UART_DATA_LEN           252    // data max 252
 
-#if defined(FAQIUJI) && FAQIUJI
+#if defined(FAQIUJI) && FAQIUJI && !SHOUQUAN
 #define TKL_UART_TX_PIN_ID       UART_TX
 #define TKL_UART_RX_PIN_ID       UART_RX
 #else

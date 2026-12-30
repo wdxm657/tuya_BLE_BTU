@@ -101,6 +101,10 @@ UINT32_T tuya_ble_attach_ota_port_info_load(VOID_T)
         TAL_PR_ERR("PUYA OTA INFO failed ret=%d", ret);
         return ret;
     }
+    if (reply.len == 1U && reply.payload[0] == FAQIUJI_MCU_STATUS_UNKNOWN_CMD) {
+        TAL_PR_INFO("PUYA firmware does not support attachment OTA");
+        return OPRT_NOT_SUPPORTED;
+    }
     if (reply.len != 24U || reply.payload[0] != 0U ||
         (reply.payload[1] != 1U &&
          reply.payload[1] != FAQIUJI_MCU_OTA_PROTOCOL_VERSION) ||
@@ -135,7 +139,8 @@ VOID_T tuya_ble_attach_ota_port_process(VOID_T)
     if (!sg_puya.active && sg_puya.refresh &&
         tkl_system_get_millisecond() - sg_puya.refresh_tick >= 1000U) {
         sg_puya.refresh_tick = tkl_system_get_millisecond();
-        if (tuya_ble_attach_ota_port_info_load() == OPRT_OK) {
+        UINT32_T ret = tuya_ble_attach_ota_port_info_load();
+        if (ret == OPRT_OK || ret == (UINT32_T)OPRT_NOT_SUPPORTED) {
             sg_puya.refresh = 0U;
         } else {
             --sg_puya.refresh;
@@ -160,9 +165,12 @@ OPERATE_RET tuya_ble_attach_ota_port_get_old_firmware_info(
 OPERATE_RET tuya_ble_attach_ota_port_start_notify(
     UINT_T image_size, TUYA_OTA_TYPE_E type, TUYA_OTA_PATH_E path)
 {
-    if (sg_puya.active || tuya_ble_attach_ota_port_info_load() != OPRT_OK) {
+    UINT32_T ret;
+    if (sg_puya.active) {
         return OPRT_COM_ERROR;
     }
+    ret = tuya_ble_attach_ota_port_info_load();
+    if (ret != OPRT_OK) return (OPERATE_RET)ret;
     if (sg_puya.protocol != FAQIUJI_MCU_OTA_PROTOCOL_VERSION) {
         TAL_PR_ERR("PUYA OTA requires unified-image APP and IAP; protocol=%u",
                    sg_puya.protocol);

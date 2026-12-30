@@ -26,12 +26,6 @@ BOOL_T faqiuji_audio_take_record_finished(VOID_T);
 OPERATE_RET faqiuji_audio_clear_recording(VOID_T);
 OPERATE_RET faqiuji_audio_record_and_play(VOID_T);
 OPERATE_RET faqiuji_audio_play_preset(VOID_T);
-typedef enum {
-    FAQIUJI_AUDIO_KEY_TOGGLE_TEST = 0,
-    FAQIUJI_AUDIO_KEY_SHORT,
-    FAQIUJI_AUDIO_KEY_PRESET
-} FAQIUJI_AUDIO_KEY_E;
-OPERATE_RET faqiuji_audio_test_key(FAQIUJI_AUDIO_KEY_E action);
 VOID_T faqiuji_audio_update_state(UINT8_T flags, UINT8_T file);
 VOID_T faqiuji_audio_ack(UINT8_T seq, UINT8_T status);
 VOID_T faqiuji_audio_process(VOID_T);
