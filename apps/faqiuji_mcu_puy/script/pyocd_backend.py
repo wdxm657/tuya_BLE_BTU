@@ -216,16 +216,17 @@ class PyOcdBackend:
                 if len(header) != config.TEST_AUDIO_HEADER_SIZE:
                     raise FlashError("Incomplete audio header read.")
                 magic, rate, count, encoding = struct.unpack("<4I", header)
+                valid_format = (rate, encoding) in ((16000, 1), (15625, 2))
+                byte_count = count * encoding
                 if (
                     magic != 0x31415146
-                    or rate != config.TEST_AUDIO_SAMPLE_RATE
-                    or encoding != 1
-                    or not 0 < count <= config.TEST_AUDIO_SIZE - config.TEST_AUDIO_HEADER_SIZE
+                    or not valid_format
+                    or not 0 < byte_count <= config.TEST_AUDIO_SIZE - config.TEST_AUDIO_HEADER_SIZE
                 ):
                     raise FlashError("No valid completed PCM recording in the audio region.")
                 pcm = bytearray()
-                for offset in range(0, count, 4096):
-                    size = min(4096, count - offset)
+                for offset in range(0, byte_count, 4096):
+                    size = min(4096, byte_count - offset)
                     block = bytes(target.read_memory_block8(
                         config.TEST_AUDIO_BASE + config.TEST_AUDIO_HEADER_SIZE + offset,
                         size,
@@ -239,10 +240,10 @@ class PyOcdBackend:
         output_path = output_path.expanduser().resolve()
         with wave.open(str(output_path), "wb") as audio:
             audio.setnchannels(1)
-            audio.setsampwidth(1)
+            audio.setsampwidth(encoding)
             audio.setframerate(rate)
             audio.writeframes(pcm)
-        self.log(f"Exported {count} samples ({count / rate:.3f} s): {output_path}")
+        self.log(f"Exported {encoding * 8}-bit PCM, {count} samples ({count / rate:.3f} s): {output_path}")
 
     def _program_image(
         self,

@@ -11,10 +11,10 @@
 #define RING_SIZE 1024U
 #define USER_FILE 2U
 #define PRESET_FILE 3U
-#define RECORD_PLAYBACK_GAIN 32
+#define PWM_PLAYBACK_VOLUME_PERCENT 50
 
 enum { IDLE, RECORDING, PLAYING, CLEARING };
-static uint8_t state, file, repeat, next_repeat, next_file = 0xFFU, volume = 50U;
+static uint8_t state, file, repeat, next_repeat, next_file = 0xFFU;
 static uint32_t rate, count, loaded, gap, clear_sector, clear_at;
 static uint16_t ring[RING_SIZE];
 static volatile uint32_t head, tail;
@@ -125,13 +125,10 @@ static int fill(void)
     if (edge > count - 1U - edge) edge = count - 1U - edge;
     if (file == USER_FILE) {
       pcm = (int16_t)((uint16_t)raw[2U*i] | ((uint16_t)raw[2U*i+1U] << 8U));
-      pcm *= RECORD_PLAYBACK_GAIN;
-      if (pcm > 32767) pcm = 32767;
-      if (pcm < -32768) pcm = -32768;
     }
     else pcm = ((int32_t)*(const uint8_t *)(PRESET_BASE + 16U + loaded + i) - 128) * 256;
     if (edge < 128U) pcm = pcm * (int32_t)edge / 128;
-    pcm = pcm * volume / 100;
+    pcm = pcm * PWM_PLAYBACK_VOLUME_PERCENT / 100;
     ring[write++ & (RING_SIZE - 1U)] = (uint16_t)((pcm + 32768) * PWM_PERIOD / 65536);
   }
   loaded += n;
@@ -180,7 +177,8 @@ uint8_t faqiuji_audio_command(uint8_t command, uint8_t value)
       break;
     case 5U:
       if (value > 100U) return FAQIUJI_STATUS_BAD_PAYLOAD;
-      volume = value; break;
+      /* Accept legacy volume commands; this build uses a fixed level. */
+      break;
     case 6U:
       if (state == RECORDING || state == CLEARING) return FAQIUJI_STATUS_BUSY;
       mute(); state = CLEARING; clear_sector = AUDIO_NOR_BASE; clear_at = HAL_GetTick(); break;

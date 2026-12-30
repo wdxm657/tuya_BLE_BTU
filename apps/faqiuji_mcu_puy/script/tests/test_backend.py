@@ -170,6 +170,22 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(bytes(target.flash), original)
         self.assertEqual(FakeConnectHelper.last_options["connect_mode"], "attach")
 
+    def test_export_native_recording_wav(self) -> None:
+        target = FakeConnectHelper.target
+        count = (config.TEST_AUDIO_SIZE - config.TEST_AUDIO_HEADER_SIZE) // 2
+        pcm = struct.pack("<hh", -308, 291) * (count // 2)
+        image = struct.pack("<4I", 0x31415146, 15625, count, 2) + pcm
+        start = config.TEST_AUDIO_BASE - config.FLASH_BASE
+        target.flash[start:start + len(image)] = image
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "record.wav"
+            self.backend.export_recording(output)
+            with wave.open(str(output), "rb") as audio:
+                self.assertEqual(audio.getsampwidth(), 2)
+                self.assertEqual(audio.getframerate(), 15625)
+                self.assertEqual(audio.getnframes(), count)
+                self.assertEqual(audio.readframes(count), pcm)
+
     def test_export_invalid_recording_restores_running(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "record.wav"

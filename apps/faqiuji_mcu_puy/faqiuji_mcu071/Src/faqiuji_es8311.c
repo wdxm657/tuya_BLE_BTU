@@ -3,6 +3,8 @@
 #include "faqiuji_protocol.h"
 
 #define HALF_WORDS (RECORD_BLOCK * 2U)
+/* ES8311 R16 ADC_SCALE: 4 selects +24 dB (chip default). */
+#define ES8311_ADC_SCALE 0x04U
 static I2S_HandleTypeDef i2s;
 static DMA_HandleTypeDef dma;
 static volatile int16_t rx[HALF_WORDS * 2U];
@@ -11,14 +13,15 @@ static uint32_t consumed;
 static volatile uint8_t fault;
 static uint8_t address;
 static const uint8_t diag_regs[] = {0x00, 0x01, 0x09, 0x0A, 0x0D, 0x0E,
-                                    0x10, 0x14, 0x15, 0x16, 0x17, 0x44};
+                                    0x10, 0x14, 0x15, 0x16, 0x17, 0x18,
+                                    0x1B, 0x44};
 static int16_t diag_values[sizeof(diag_regs)];
 static uint32_t diag_frames, diag_cfgr, diag_pr;
 static uint16_t first_frames[4][2];
 static struct {
   int16_t min[2], max[2];
   uint32_t count;
-} windows[2];
+} windows[3];
 
 static void wire(uint16_t pin, uint8_t high)
 {
@@ -99,7 +102,7 @@ HAL_StatusTypeDef es8311_start(void)
     {0x04,0x10}, {0x05,0x00}, {0x06,0x03}, {0x07,0x00},
     {0x08,0xFF}, {0x09,0x0C}, {0x0A,0x0C}, {0x0D,0x01},
     {0x0E,0x02}, {0x0F,0x44}, {0x10,0x0C}, {0x11,0x00},
-    {0x12,0x02}, {0x14,0x1A}, {0x15,0x40}, {0x16,0x00},
+    {0x12,0x02}, {0x14,0x1A}, {0x15,0x40}, {0x16,ES8311_ADC_SCALE},
     {0x17,0xBF}, {0x1B,0x0A}, {0x1C,0x6A}, {0x37,0x08},
     {0x44,0x00}
   };
@@ -164,7 +167,7 @@ HAL_StatusTypeDef es8311_start(void)
   diag_cfgr = SPI1->I2SCFGR;
   diag_pr = SPI1->I2SPR;
   diag_frames = 0U;
-  windows[0].count = windows[1].count = 0U;
+  for (i = 0; i < 3U; ++i) windows[i].count = 0U;
   /* Skip reset and microphone bias settling samples. */
   consumed = produced;
   return HAL_OK;
@@ -191,7 +194,8 @@ int es8311_read(int16_t *pcm, uint16_t count)
   if (ready == consumed) return 0;
   offset = (consumed & 1U) * HALF_WORDS;
   for (i = 0; i < count; ++i) {
-    unsigned win = diag_frames < RECORD_RATE ? 0U : 1U;
+    unsigned win = diag_frames < RECORD_RATE ? 0U :
+                   diag_frames < 3U * RECORD_RATE ? 1U : 2U;
     for (j = 0; j < 2U; ++j) {
       int16_t val = rx[offset + i * 2U + j];
       if (diag_frames < 4U) first_frames[diag_frames][j] = (uint16_t)val;
@@ -224,7 +228,7 @@ void es8311_log_capture(void)
   for (i = 0; i < 4U && i < diag_frames; ++i)
     faqiuji_protocol_debug_string("I2S raw[%u]=%04X/%04X", i,
         (unsigned)first_frames[i][0], (unsigned)first_frames[i][1]);
-  for (i = 0; i < 2U; ++i) {
+  for (i = 0; i < 3U; ++i) {
     if (windows[i].count == 0U) continue;
     for (j = 0; j < 2U; ++j)
       faqiuji_protocol_debug_string("I2S win=%u slot=%u n=%lu min=%d max=%d span=%ld",
